@@ -221,12 +221,15 @@ files contain `drop table` or `delete from`.
 | 3 | `storage.sql` | Photo bucket + upload permissions |
 | 4 | `layout-settings.sql` | Section order, accent colour, logo defaults |
 | 5 | `add-stock.sql` | Stock functions — **required**, see below |
-| 6 | `add-order-delete.sql` | Lets the owner delete an order from the admin |
-| 7 | `add-order-archive.sql` | Lets the owner clear a finished order off the board |
-| 8 | `add-photo-focus.sql` | Per-photo crop position and zoom |
-| 9 | `add-charm-text.sql` | Wording for the lettered illustration charm |
-| 10 | `add-email-status.sql` | Records whether each confirmation email got out |
-| 11 | `add-status-constraints.sql` | Stops the database accepting a status nothing renders |
+| 6 | `add-messages.sql` | Contact-form messages table — **required**, or the contact form fails |
+| 7 | `add-order-delete.sql` | Lets the owner delete an order from the admin |
+| 8 | `add-order-archive.sql` | Lets the owner clear a finished order off the board |
+| 9 | `add-photo-focus.sql` | Per-photo crop position and zoom |
+| 10 | `add-charm-text.sql` | Wording for the lettered illustration charm |
+| 11 | `add-email-status.sql` | Records whether each confirmation email got out |
+| 12 | `add-status-constraints.sql` | Stops the database accepting a status nothing renders |
+| 13 | `add-color-options.sql` | Colour choices per piece, and the colour on each order line |
+| 14 | `lock-public-inserts.sql` | Only the server can create orders and messages — run **after** the code that needs it is deployed |
 
 In practice you don't run these one at a time — `setup-new-project.sql`
 contains all of them, in this order, and is regenerated from them.

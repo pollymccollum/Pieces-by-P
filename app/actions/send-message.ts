@@ -1,6 +1,6 @@
 "use server";
 
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 import { getSiteSettings } from "@/lib/data";
 import { notifyOwnerOfMessage, sendContactAutoReply } from "@/lib/email";
 import {
@@ -12,8 +12,10 @@ import {
 
 export type SendMessageResult = { ok: true } | { ok: false; error: string };
 
-// Public — anyone can send. RLS allows anon INSERT on messages and nothing
-// else, so a caller can leave a message but never read anyone else's.
+// Public — anyone can send. The message is saved here, on the server, with
+// the service-role key. The public key has no access to messages at all
+// (see supabase/lock-public-inserts.sql), so it can't be used to go around
+// the limits below, or to read anyone else's message.
 export async function sendContactMessage(input: {
   name: string;
   email: string;
@@ -48,8 +50,13 @@ export async function sendContactMessage(input: {
     return { ok: false, error: BUSY_MESSAGE };
   }
 
-  const supabase = getSupabaseServerClient();
-  const { error } = await supabase.from("messages").insert({ name, email, body });
+  if (!isServiceRoleConfigured()) {
+    console.error("[contact] SUPABASE_SERVICE_ROLE_KEY missing — cannot save message");
+    return { ok: false, error: "Something went wrong sending that. Please try again." };
+  }
+  const { error } = await getSupabaseServiceClient()
+    .from("messages")
+    .insert({ name, email, body });
 
   if (error) {
     console.error("[contact] insert failed:", error.message);

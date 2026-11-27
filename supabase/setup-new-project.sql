@@ -19,6 +19,7 @@
 --   11. add-email-status.sql
 --   12. add-status-constraints.sql
 --   13. add-color-options.sql
+--   14. lock-public-inserts.sql
 --
 -- Supabase will warn about "destructive operations". That is the
 -- `drop policy if exists` and `create or replace function` lines, which
@@ -39,7 +40,7 @@
 
 
 -- ==========================================================
--- [1/13]  schema.sql
+-- [1/14]  schema.sql
 -- ==========================================================
 
 -- ============================================================
@@ -203,7 +204,7 @@ insert into site_settings (id, data) values (1, jsonb_build_object(
 
 
 -- ==========================================================
--- [2/13]  rls.sql
+-- [2/14]  rls.sql
 -- ==========================================================
 
 -- ============================================================
@@ -245,7 +246,7 @@ create policy "owner read items"    on order_items    for select using (auth.rol
 
 
 -- ==========================================================
--- [3/13]  storage.sql
+-- [3/14]  storage.sql
 -- ==========================================================
 
 -- ============================================================
@@ -287,7 +288,7 @@ create policy "owner delete photos"
 
 
 -- ==========================================================
--- [4/13]  layout-settings.sql
+-- [4/14]  layout-settings.sql
 -- ==========================================================
 
 -- ============================================================
@@ -325,7 +326,7 @@ where id = 1;
 
 
 -- ==========================================================
--- [5/13]  add-stock.sql
+-- [5/14]  add-stock.sql
 -- ==========================================================
 
 -- ============================================================
@@ -458,7 +459,7 @@ grant execute on function release_stock(jsonb) to authenticated, service_role;
 
 
 -- ==========================================================
--- [6/13]  add-messages.sql
+-- [6/14]  add-messages.sql
 -- ==========================================================
 
 -- ============================================================
@@ -504,7 +505,7 @@ create policy "owner delete messages"
 
 
 -- ==========================================================
--- [7/13]  add-order-delete.sql
+-- [7/14]  add-order-delete.sql
 -- ==========================================================
 
 -- ============================================================
@@ -539,7 +540,7 @@ where schemaname = 'public'
 
 
 -- ==========================================================
--- [8/13]  add-order-archive.sql
+-- [8/14]  add-order-archive.sql
 -- ==========================================================
 
 -- ============================================================
@@ -576,7 +577,7 @@ where table_schema = 'public'
 
 
 -- ==========================================================
--- [9/13]  add-photo-focus.sql
+-- [9/14]  add-photo-focus.sql
 -- ==========================================================
 
 -- ============================================================
@@ -637,7 +638,7 @@ order by column_name;
 
 
 -- ==========================================================
--- [10/13]  add-charm-text.sql
+-- [10/14]  add-charm-text.sql
 -- ==========================================================
 
 -- ============================================================
@@ -677,7 +678,7 @@ where table_schema = 'public'
 
 
 -- ==========================================================
--- [11/13]  add-email-status.sql
+-- [11/14]  add-email-status.sql
 -- ==========================================================
 
 -- ============================================================
@@ -721,7 +722,7 @@ where table_schema = 'public'
 
 
 -- ==========================================================
--- [12/13]  add-status-constraints.sql
+-- [12/14]  add-status-constraints.sql
 -- ==========================================================
 
 -- ============================================================
@@ -792,7 +793,7 @@ order by conname;
 
 
 -- ==========================================================
--- [13/13]  add-color-options.sql
+-- [13/14]  add-color-options.sql
 -- ==========================================================
 
 -- ============================================================
@@ -861,3 +862,47 @@ where table_schema = 'public'
     or (table_name = 'order_items' and column_name = 'color')
   )
 order by table_name;
+
+
+-- ==========================================================
+-- [14/14]  lock-public-inserts.sql
+-- ==========================================================
+
+-- ============================================================
+-- PIECES BY P  |  Close the public write path into orders and messages
+-- Run once per project, AFTER the site code that saves orders and
+-- messages with the service-role key is live. Safe to re-run.
+--
+-- What it fixes:
+-- rls.sql and add-messages.sql let anyone holding the public
+-- (publishable) key INSERT straight into orders, order_items and
+-- messages, with no check on what they wrote. Nothing stopped an
+-- order arriving already marked payment_status = 'paid', where it
+-- would show in the admin as a paid order waiting to ship.
+--
+-- The checkout and contact form now save on the server with the
+-- service-role key, which ignores these policies, so the public
+-- ones are simply removed. Nobody but the server and the signed-in
+-- owner can create these rows any more.
+--
+-- ORDER MATTERS. If this runs while the old site code is still
+-- deployed, checkout and the contact form stop working until the new
+-- code is live. Deploy first, then run this.
+-- ============================================================
+
+drop policy if exists "public place order"     on orders;
+drop policy if exists "public add order items" on order_items;
+drop policy if exists "public send message"    on messages;
+
+-- The admin's "New order" form (createManualOrder) saves as the signed-
+-- in owner, and was relying on the public policies above. These give
+-- the owner that same ability explicitly.
+drop policy if exists "owner insert orders" on orders;
+create policy "owner insert orders" on orders
+  for insert to authenticated
+  with check (auth.role() = 'authenticated');
+
+drop policy if exists "owner insert items" on order_items;
+create policy "owner insert items" on order_items
+  for insert to authenticated
+  with check (auth.role() = 'authenticated');

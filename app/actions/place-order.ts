@@ -1,6 +1,5 @@
 "use server";
 
-import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 import { getProducts, getSiteSettings } from "@/lib/data";
 import { formatAddress, sendNewOrderEmails } from "@/lib/email";
@@ -33,12 +32,13 @@ export type PlaceOrderResult =
 // Two things make that safe:
 //   1. Prices are recomputed from the database (see priceOrder). The browser
 //      only ever sends product ids, quantities, and notes.
-//   2. RLS allows anon INSERT on orders/order_items and nothing else, so a
-//      caller can create an order but never read anyone else's.
+//   2. The order is written here, on the server, with the service-role key.
+//      The public key has no INSERT on orders or order_items at all (see
+//      supabase/lock-public-inserts.sql), so it can't be used to plant an
+//      order — or one already marked paid — straight into the database.
 //
-// Because anon has no SELECT on orders, we generate the row id here rather
-// than asking Postgres to return it — .insert().select() would come back
-// empty under those policies.
+// The row id is generated here so the order and its items can be linked
+// without a round trip.
 export async function placeVenmoOrder(
   cart: CartInput[],
   shipping: ShippingInput
@@ -57,29 +57,28 @@ export async function placeVenmoOrder(
   if (!priced.ok) return { ok: false, error: priced.error };
   const { lines, subtotal_cents, shipping_cents, total_cents } = priced.order;
 
-  const supabase = getSupabaseServerClient();
   const reservation = stockPayload(lines);
 
-  // Stock changes go through the service-role client. The stock functions
-  // are SECURITY DEFINER and deliberately NOT executable by anon, or any
-  // visitor could call them directly and mark the shop sold out.
+  // Every write here goes through the service-role client. The stock
+  // functions are SECURITY DEFINER and deliberately NOT executable by anon,
+  // or any visitor could call them directly and mark the shop sold out.
   if (!isServiceRoleConfigured()) {
     console.error('[order] SUPABASE_SERVICE_ROLE_KEY missing — cannot reserve stock');
     return { ok: false, error: "We couldn't complete that just now. Please try again shortly." };
   }
-  const stockDb = getSupabaseServiceClient();
+  const db = getSupabaseServiceClient();
 
   // Reserve stock BEFORE creating the order, so a piece can't be sold twice.
   // This is one atomic statement per line inside the database — the check and
   // the decrement can't be interleaved by another shopper.
-  const { error: reserveErr } = await stockDb.rpc("reserve_stock", { items: reservation });
+  const { error: reserveErr } = await db.rpc("reserve_stock", { items: reservation });
   if (reserveErr) {
     return { ok: false, error: stockErrorMessage(reserveErr.message, products) };
   }
 
   // From here on, any failure must hand the stock back.
   const release = async () => {
-    await stockDb.rpc("release_stock", { items: reservation });
+    await db.rpc("release_stock", { items: reservation });
   };
 
   // order_number is unique; retry a couple of times on the rare collision.
@@ -87,7 +86,7 @@ export async function placeVenmoOrder(
     const orderId = crypto.randomUUID();
     const orderNumber = newOrderNumber();
 
-    const { error: orderErr } = await supabase.from("orders").insert({
+    const { error: orderErr } = await db.from("orders").insert({
       id: orderId,
       order_number: orderNumber,
       customer_name: ship.name,
@@ -116,7 +115,7 @@ export async function placeVenmoOrder(
       return { ok: false, error: "Something went wrong saving your order. Please try again." };
     }
 
-    const { error: itemsErr } = await supabase.from("order_items").insert(
+    const { error: itemsErr } = await db.from("order_items").insert(
       lines.map((l) => ({ ...l, order_id: orderId }))
     );
 
@@ -173,7 +172,7 @@ export async function placeVenmoOrder(
     // failure: this is a note for Polly, and it must never be the reason a
     // saved order reports an error.
     if (emailOutcome) {
-      await stockDb
+      await db
         .from("orders")
         .update({ confirmation_email: emailOutcome })
         .eq("id", orderId)

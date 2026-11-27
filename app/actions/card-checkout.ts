@@ -1,6 +1,5 @@
 "use server";
 
-import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 import { getProducts, getSiteSettings } from "@/lib/data";
 import { getStripe, isStripeConfigured } from "@/lib/stripe";
@@ -56,31 +55,32 @@ export async function startCardCheckout(
   if (!priced.ok) return { ok: false, error: priced.error };
   const { lines, subtotal_cents, shipping_cents, total_cents } = priced.order;
 
-  const supabase = getSupabaseServerClient();
   const reservation = stockPayload(lines);
 
-  // Stock changes go through the service-role client. The stock functions
-  // are SECURITY DEFINER and deliberately NOT executable by anon, or any
-  // visitor could call them directly and mark the shop sold out.
+  // Every write here goes through the service-role client, which never
+  // leaves the server. The stock functions are SECURITY DEFINER and not
+  // executable by anon, and the public key has no INSERT on orders or
+  // order_items (see supabase/lock-public-inserts.sql), so nobody holding
+  // that key can create an order, let alone one already marked paid.
   if (!isServiceRoleConfigured()) {
     console.error('[order] SUPABASE_SERVICE_ROLE_KEY missing — cannot reserve stock');
     return { ok: false, error: "We couldn't complete that just now. Please try again shortly." };
   }
-  const stockDb = getSupabaseServiceClient();
+  const db = getSupabaseServiceClient();
 
-  const { error: reserveErr } = await stockDb.rpc("reserve_stock", { items: reservation });
+  const { error: reserveErr } = await db.rpc("reserve_stock", { items: reservation });
   if (reserveErr) {
     return { ok: false, error: stockErrorMessage(reserveErr.message, products) };
   }
   const release = async () => {
-    await stockDb.rpc("release_stock", { items: reservation });
+    await db.rpc("release_stock", { items: reservation });
   };
 
   const orderId = crypto.randomUUID();
   let orderNumber = newOrderNumber();
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { error: orderErr } = await supabase.from("orders").insert({
+    const { error: orderErr } = await db.from("orders").insert({
       id: orderId,
       order_number: orderNumber,
       customer_name: ship.name,
@@ -111,7 +111,7 @@ export async function startCardCheckout(
     return { ok: false, error: "Something went wrong saving your order. Please try again." };
   }
 
-  const { error: itemsErr } = await supabase
+  const { error: itemsErr } = await db
     .from("order_items")
     .insert(lines.map((l) => ({ ...l, order_id: orderId })));
   if (itemsErr) {
