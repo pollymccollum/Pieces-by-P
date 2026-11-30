@@ -12,7 +12,9 @@ import { alertOwnerOfOrphanPayment, formatAddress, sendNewOrderEmails } from "@/
 //
 // Set up in the Stripe dashboard: Developers → Webhooks → Add endpoint,
 //   URL:    https://<site>/api/stripe/webhook
-//   Events: checkout.session.completed
+//   Events: checkout.session.completed, checkout.session.expired,
+//           checkout.session.async_payment_succeeded,
+//           checkout.session.async_payment_failed
 // then copy the signing secret into STRIPE_WEBHOOK_SECRET.
 
 export async function POST(req: NextRequest) {
@@ -48,14 +50,30 @@ export async function POST(req: NextRequest) {
   // An abandoned checkout: the customer reached Stripe and never paid.
   // Its stock was reserved when the session was created, so hand it back —
   // otherwise a few abandoned carts quietly mark real pieces sold out.
-  if (event.type === "checkout.session.expired") {
+  //
+  // async_payment_failed is the same situation arriving later: a bank
+  // payment that was started at checkout and then bounced. The order stays
+  // Unpaid, and releaseStockForOrder only acts on an order still pending.
+  if (
+    event.type === "checkout.session.expired" ||
+    event.type === "checkout.session.async_payment_failed"
+  ) {
     const session = event.data.object as Stripe.Checkout.Session;
     const orderId = session.metadata?.order_id;
     if (orderId) await releaseStockForOrder(orderId);
     return NextResponse.json({ received: true });
   }
 
-  if (event.type !== "checkout.session.completed") {
+  // Two ways a payment arrives. Cards and other instant methods are already
+  // paid when the checkout completes. A delayed method (a bank debit)
+  // completes the checkout as unpaid, then sends async_payment_succeeded
+  // when the money actually lands — sometimes days later. Both carry the
+  // same Checkout Session, so both go through the one path below, including
+  // its "only if still pending" guard against double-processing.
+  if (
+    event.type !== "checkout.session.completed" &&
+    event.type !== "checkout.session.async_payment_succeeded"
+  ) {
     // Acknowledge anything else so Stripe stops retrying it.
     return NextResponse.json({ received: true });
   }
