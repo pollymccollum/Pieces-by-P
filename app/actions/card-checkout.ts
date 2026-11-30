@@ -31,7 +31,9 @@ export type CardCheckoutResult =
 //
 // The webhook later flips the order to paid and sends the emails. Creating
 // the order up front means an abandoned checkout leaves a visible pending
-// order Polly can clear, rather than a silently lost sale.
+// order rather than a silently lost sale. The admin won't let that order be
+// deleted until the session below has expired (deleteOrder, in
+// app/admin/actions.ts), because until then the customer can still pay.
 export async function startCardCheckout(
   cart: CartInput[],
   shipping: ShippingInput

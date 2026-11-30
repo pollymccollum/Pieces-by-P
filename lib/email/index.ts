@@ -8,6 +8,7 @@ import {
   orderShipped,
   ownerNewMessage,
   ownerNewOrder,
+  ownerOrphanPayment,
   paymentReceived,
   venmoReminder,
   type OrderEmailData,
@@ -228,4 +229,30 @@ export async function sendVenmoReminderEmail(
     to: order.customer_email,
     replyTo: replyToFor(contactEmail),
   });
+}
+
+// Tells Polly that Stripe took a card payment for an order that no longer
+// exists. Never throws — the webhook calls this on its way to answering
+// Stripe, and a mail failure must not turn into endless retries.
+export async function alertOwnerOfOrphanPayment(args: {
+  brand: string;
+  orderNumber: string | null;
+  amountCents: number | null;
+  customerEmail: string | null;
+  stripeSessionId: string;
+  contactEmail?: string;
+}): Promise<void> {
+  if (!isEmailConfigured()) return;
+  const ownerTo = ownerInbox(args.contactEmail);
+  if (!ownerTo) return;
+  await sendMail(
+    ownerOrphanPayment({
+      ownerTo,
+      brand: args.brand,
+      orderNumber: args.orderNumber,
+      amountCents: args.amountCents,
+      customerEmail: args.customerEmail,
+      stripeSessionId: args.stripeSessionId,
+    })
+  );
 }

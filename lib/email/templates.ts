@@ -532,3 +532,60 @@ export function venmoReminder(args: {
     text,
   };
 }
+
+// ── 8. Card payment with no order (to Polly) ─────────────────
+// Stripe took money for an order that isn't in the database any more —
+// in practice, one deleted while its checkout was still open. The admin
+// now refuses that delete, so this should never send; it exists so that
+// if it ever does happen, the payment can't go unnoticed.
+export function ownerOrphanPayment(args: {
+  ownerTo: string;
+  brand: string;
+  orderNumber: string | null;
+  amountCents: number | null;
+  customerEmail: string | null;
+  stripeSessionId: string;
+}): Mail {
+  const amount = typeof args.amountCents === "number" ? money(args.amountCents) : "an unknown amount";
+  const order = args.orderNumber || "an order";
+  const who = args.customerEmail || "no email address on the payment";
+
+  const html = shell(
+    args.brand,
+    "A card payment came in with no order",
+    `
+    <p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:${INK};">
+      Stripe took <strong>${esc(amount)}</strong> for ${esc(order)}, but that order is no
+      longer on your orders page, so it wasn't marked paid and no confirmation went out.
+    </p>
+    <p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:${INK};">
+      Customer: ${esc(who)}<br />Stripe reference: ${esc(args.stripeSessionId)}
+    </p>
+    <p style="margin:0;font-size:14px;line-height:1.65;color:${INK};">
+      Find the payment in Stripe under Payments, then either refund it or contact the
+      customer and add the order by hand. Check that piece's stock count too.
+    </p>
+  `
+  );
+
+  const text = [
+    `A card payment came in with no order`,
+    ``,
+    `Stripe took ${amount} for ${order}, but that order is no longer on your orders page,`,
+    `so it wasn't marked paid and no confirmation went out.`,
+    ``,
+    `Customer: ${who}`,
+    `Stripe reference: ${args.stripeSessionId}`,
+    ``,
+    `Find the payment in Stripe under Payments, then either refund it or contact the`,
+    `customer and add the order by hand. Check that piece's stock count too.`,
+  ].join(NEWLINE);
+
+  return {
+    to: args.ownerTo,
+    subject: `Action needed: ${amount} card payment with no order`,
+    html,
+    text,
+    ...(args.customerEmail ? { replyTo: args.customerEmail } : {}),
+  };
+}

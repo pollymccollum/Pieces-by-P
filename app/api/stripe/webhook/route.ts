@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { getStripe, isWebhookConfigured } from "@/lib/stripe";
 import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 import { getSiteSettings } from "@/lib/data";
-import { formatAddress, sendNewOrderEmails } from "@/lib/email";
+import { alertOwnerOfOrphanPayment, formatAddress, sendNewOrderEmails } from "@/lib/email";
 
 // Stripe calls this when a payment finishes. It's a public URL on the open
 // internet, so the signature check below is the only thing separating a real
@@ -98,8 +98,50 @@ export async function POST(req: NextRequest) {
   }
 
   if (!updated) {
-    // Already processed by an earlier delivery. Nothing to do.
-    return NextResponse.json({ received: true, duplicate: true });
+    // No pending order matched. Usually that's a repeat delivery of a
+    // payment already recorded — but it is also what a payment for a
+    // DELETED order looks like, and that one means money was taken with
+    // nothing to show for it. Tell the two apart before answering.
+    const { data: existing, error: lookupErr } = await supabase
+      .from("orders")
+      .select("id, payment_status")
+      .eq("id", orderId)
+      .maybeSingle();
+
+    if (lookupErr) {
+      // Can't tell which case this is. 500 so Stripe tries again later.
+      console.error("[stripe] could not check order after no-op update:", lookupErr.message);
+      return NextResponse.json({ error: "lookup failed" }, { status: 500 });
+    }
+
+    if (existing) {
+      if (existing.payment_status !== "paid") {
+        console.warn(
+          `[stripe] paid session ${session.id} for order ${orderId} whose status is ${existing.payment_status}`
+        );
+      }
+      return NextResponse.json({ received: true, duplicate: true });
+    }
+
+    // Paid, and the order is gone. Retrying can't fix that, so answer 200,
+    // but make sure a person hears about it.
+    console.error(
+      `[stripe] PAYMENT WITH NO ORDER: session ${session.id}, order ${orderId}, amount ${session.amount_total}`
+    );
+    try {
+      const settings = await getSiteSettings();
+      await alertOwnerOfOrphanPayment({
+        brand: settings.brand,
+        orderNumber: session.metadata?.order_number ?? null,
+        amountCents: session.amount_total,
+        customerEmail: session.customer_details?.email ?? session.customer_email ?? null,
+        stripeSessionId: session.id,
+        contactEmail: settings.contact.email,
+      });
+    } catch (err) {
+      console.error("[stripe] could not send the no-order alert:", err);
+    }
+    return NextResponse.json({ received: true, orphan: true });
   }
 
   // Emails only now, not when the order was created: an abandoned checkout

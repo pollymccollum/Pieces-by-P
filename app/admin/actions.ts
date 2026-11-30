@@ -33,6 +33,13 @@ import {
 
 const PHOTO_BUCKET = "product-photos";
 
+// How long after a card order is created its Stripe checkout might still
+// take payment. Sessions are created with a 30-minute expiry in
+// app/actions/card-checkout.ts; the extra five minutes covers the gap
+// between saving the order and creating the session, and clock drift.
+// If that expiry is ever lengthened, this must grow with it.
+const CARD_CHECKOUT_OPEN_MS = 35 * 60 * 1000;
+
 export type ActionResult = { ok: true } | { ok: false; error: string };
 
 // Every mutation re-renders the storefront and the admin list.
@@ -239,6 +246,10 @@ export async function setOrderArchived(
 //      matching policy removes nothing and reports no error, so trusting
 //      the absence of an error would tell Polly the order was gone while
 //      it sat there. See supabase/add-order-delete.sql.
+//   3. It won't delete a card order whose Stripe checkout is still open.
+//      The customer can still pay for up to 30 minutes after the order is
+//      created, and if the order were gone by then the payment would land
+//      with nothing to record it against. See CARD_CHECKOUT_OPEN_MS.
 export async function deleteOrder(orderId: string): Promise<ActionResult> {
   await requireOwner();
 
@@ -246,12 +257,32 @@ export async function deleteOrder(orderId: string): Promise<ActionResult> {
 
   const { data: order, error: readErr } = await supabase
     .from("orders")
-    .select("id, fulfillment_status")
+    .select("id, order_number, fulfillment_status, payment_method, payment_status, created_at")
     .eq("id", orderId)
     .maybeSingle();
 
   if (readErr) return { ok: false, error: readErr.message };
   if (!order) return { ok: false, error: "That order no longer exists." };
+
+  // An unpaid card order might be a checkout someone is still filling in on
+  // Stripe's page. Refuse until Stripe can no longer take payment for it.
+  // A timestamp that won't parse counts as too young: refusing a delete is
+  // harmless, while allowing the wrong one can lose a customer's money.
+  if (order.payment_method === "card" && order.payment_status === "pending") {
+    const ageMs = Date.now() - new Date(order.created_at).getTime();
+    if (!(ageMs >= CARD_CHECKOUT_OPEN_MS)) {
+      const minutesLeft = Number.isFinite(ageMs)
+        ? Math.max(1, Math.ceil((CARD_CHECKOUT_OPEN_MS - ageMs) / 60000))
+        : Math.round(CARD_CHECKOUT_OPEN_MS / 60000);
+      return {
+        ok: false,
+        error:
+          `${order.order_number ?? "This order"} is a card checkout that may still be open on Stripe, ` +
+          `so the customer could still pay for it. You can delete it in about ${minutesLeft} ` +
+          `minute${minutesLeft === 1 ? "" : "s"} — or archive it now instead.`,
+      };
+    }
+  }
 
   // Read the lines before the cascade takes them. product_id is on the
   // table but not on the Order type the admin renders, so this is a direct
