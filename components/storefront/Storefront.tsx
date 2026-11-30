@@ -10,6 +10,7 @@ import {
   type SectionId,
   type SectionSetting,
   type SiteSettingsData,
+  venmoIsOffered,
 } from "@/lib/types";
 import { Header } from "./Header";
 import { Hero } from "./Hero";
@@ -127,6 +128,7 @@ export function Storefront({
           shipCents={shipCents}
           totalCents={totalCents}
           venmoHandle={settings.venmoHandle}
+          venmoOffered={venmoIsOffered(settings)}
           cardAvailable={cardAvailable}
           onBack={() => setView("shop")}
           onPlaced={(order, ship) => {

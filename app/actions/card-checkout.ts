@@ -29,11 +29,12 @@ export type CardCheckoutResult =
 //   4. Create a Stripe Checkout Session carrying that id in metadata
 //   5. Return the URL; the browser redirects to Stripe's hosted page
 //
-// The webhook later flips the order to paid and sends the emails. Creating
-// the order up front means an abandoned checkout leaves a visible pending
-// order rather than a silently lost sale. The admin won't let that order be
-// deleted until the session below has expired (deleteOrder, in
-// app/admin/actions.ts), because until then the customer can still pay.
+// The webhook later flips the order to paid and sends the emails. The order
+// is created up front so the webhook has something to mark paid, but it
+// stays off Polly's board until then (getOrdersForOwner, in lib/data.ts),
+// and if the checkout expires unpaid the webhook deletes it and returns
+// its stock. The admin also won't delete one while its session could still
+// take payment (deleteOrder, in app/admin/actions.ts).
 export async function startCardCheckout(
   cart: CartInput[],
   shipping: ShippingInput
@@ -113,11 +114,19 @@ export async function startCardCheckout(
     return { ok: false, error: "Something went wrong saving your order. Please try again." };
   }
 
+  // From here the order row exists. If the checkout can't go ahead, remove
+  // it as well as handing the stock back: nobody will ever pay for it.
+  const discard = async () => {
+    await release();
+    const { error: delErr } = await db.from("orders").delete().eq("id", orderId);
+    if (delErr) console.error("[order] couldn't remove failed card order:", orderId, delErr.message);
+  };
+
   const { error: itemsErr } = await db
     .from("order_items")
     .insert(lines.map((l) => ({ ...l, order_id: orderId })));
   if (itemsErr) {
-    await release();
+    await discard();
     return { ok: false, error: "Something went wrong saving your order. Please try again." };
   }
 
@@ -169,16 +178,26 @@ export async function startCardCheckout(
     });
 
     if (!session.url) {
-      await release();
+      await discard();
       return { ok: false, error: "Couldn't start the payment. Please try again." };
     }
 
+    // Recorded now rather than only once it's paid: an unpaid card order
+    // with a session is a checkout in progress and stays off Polly's
+    // board, while one without is a card sale she entered herself. If
+    // this write fails, the only cost is that the order shows as Unpaid.
+    const { error: linkErr } = await db
+      .from("orders")
+      .update({ stripe_session_id: session.id })
+      .eq("id", orderId);
+    if (linkErr) console.error("[stripe] couldn't record session on order:", orderId, linkErr.message);
+
     return { ok: true, url: session.url };
   } catch (err) {
-    // Stripe refused the session — hand the stock back so the pieces stay
-    // sellable. The pending order row stays, which is deliberate: Polly can
-    // see that someone tried and failed.
-    await release();
+    // Stripe refused the session. Hand the stock back so the pieces stay
+    // sellable, and remove the order: no payment page exists for it, so
+    // nobody can ever pay it.
+    await discard();
     console.error("[stripe] session create failed:", err);
     return { ok: false, error: "Couldn't reach the payment page. Please try again." };
   }

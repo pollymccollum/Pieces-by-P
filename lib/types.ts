@@ -247,6 +247,19 @@ export function isManuallyPaid(method: PaymentMethod): boolean {
   return MANUAL_PAYMENT_METHODS.includes(method);
 }
 
+// Whether checkout should offer Venmo. Both conditions matter: she can
+// switch it off, and a handle that's blank or still the setup placeholder
+// means there's no real account to send the money to — offering Venmo
+// then would tell a customer to pay a stranger. Used by the checkout page
+// and re-checked on the server before a Venmo order is saved.
+const VENMO_PLACEHOLDERS = ["your-venmo", "yourvenmo"];
+
+export function venmoIsOffered(s: { acceptVenmo?: boolean; venmoHandle?: string }): boolean {
+  if (s.acceptVenmo === false) return false;
+  const handle = (s.venmoHandle ?? "").trim().replace(/^@/, "").toLowerCase();
+  return handle.length > 0 && !VENMO_PLACEHOLDERS.includes(handle);
+}
+
 export type OrderItem = {
   id: string;
   product_name: string;
@@ -425,6 +438,9 @@ export type SiteSettingsData = {
   freeShipOver: number; // dollars
   flatShip: number; // dollars
   venmoHandle: string; // shown on the orders page when chasing a Venmo payment
+  // Whether checkout offers Venmo at all. Off means card only. Missing from
+  // older settings rows, which read as on (see FALLBACK_SETTINGS).
+  acceptVenmo: boolean;
   categories: string[];
   heroImageUrl: string | null; // Supabase Storage URL; null = beaded-strand illustration
   // An optional second collage for phones. A wide collage can only ever be

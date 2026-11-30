@@ -49,18 +49,22 @@ export async function POST(req: NextRequest) {
 
   // An abandoned checkout: the customer reached Stripe and never paid.
   // Its stock was reserved when the session was created, so hand it back —
-  // otherwise a few abandoned carts quietly mark real pieces sold out.
+  // otherwise a few abandoned carts quietly mark real pieces sold out — and
+  // remove the order, which was never a real sale.
   //
   // async_payment_failed is the same situation arriving later: a bank
-  // payment that was started at checkout and then bounced. The order stays
-  // Unpaid, and releaseStockForOrder only acts on an order still pending.
+  // payment that was started at checkout and then bounced. abandonOrder
+  // only acts on an order still pending, so a paid one is never touched.
   if (
     event.type === "checkout.session.expired" ||
     event.type === "checkout.session.async_payment_failed"
   ) {
     const session = event.data.object as Stripe.Checkout.Session;
     const orderId = session.metadata?.order_id;
-    if (orderId) await releaseStockForOrder(orderId);
+    if (orderId && !(await abandonOrder(orderId))) {
+      // A database error, not a decision. 500 so Stripe tries again.
+      return NextResponse.json({ error: "cleanup failed" }, { status: 500 });
+    }
     return NextResponse.json({ received: true });
   }
 
@@ -226,39 +230,60 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ received: true });
 }
 
-// Returns the stock an abandoned order was holding.
+// Clears away a checkout that will never be paid: removes the order and
+// returns the stock it was holding. Polly never saw it — unpaid checkouts
+// stay off her board — so nothing she's looking at changes.
 //
-// Reads the order's own line items rather than the Stripe session, so the
-// quantities put back are exactly the ones taken. Only touches orders still
-// 'pending': a paid order must keep its stock, and Stripe can deliver an
-// expiry event for a session that was completed at the last moment.
-async function releaseStockForOrder(orderId: string): Promise<void> {
+// The delete carries the "still pending" condition itself, and the stock
+// goes back only if a row was actually removed. So a payment landing at
+// the same moment keeps both its order and its stock, a repeat delivery
+// finds nothing and does nothing, and stock can never be returned twice.
+//
+// Returns false only on a database error, so the caller can ask Stripe to
+// retry. Anything else (already paid, already gone) is a normal outcome.
+async function abandonOrder(orderId: string): Promise<boolean> {
   try {
     const db = getSupabaseServiceClient();
 
-    const { data: order } = await db
-      .from("orders")
-      .select("id, payment_status")
-      .eq("id", orderId)
-      .maybeSingle();
-
-    if (!order || order.payment_status !== "pending") return;
-
-    const { data: items } = await db
+    // Read the lines first: deleting the order removes them with it.
+    const { data: items, error: itemsErr } = await db
       .from("order_items")
       .select("product_id, quantity")
       .eq("order_id", orderId);
+    if (itemsErr) {
+      console.error("[stripe] could not read abandoned order's items:", orderId, itemsErr.message);
+      return false;
+    }
+
+    const { data: removed, error: delErr } = await db
+      .from("orders")
+      .delete()
+      .eq("id", orderId)
+      .eq("payment_status", "pending")
+      .select("id");
+    if (delErr) {
+      console.error("[stripe] could not remove abandoned order:", orderId, delErr.message);
+      return false;
+    }
+    if (!removed || removed.length === 0) return true; // paid, or already cleared
 
     const payload = (items ?? [])
       .filter((i) => i.product_id)
       .map((i) => ({ product_id: i.product_id, qty: i.quantity }));
 
-    if (payload.length === 0) return;
-
-    await db.rpc("release_stock", { items: payload });
-    console.log(`[stripe] released stock for abandoned order ${orderId}`);
+    if (payload.length > 0) {
+      const { error: stockErr } = await db.rpc("release_stock", { items: payload });
+      if (stockErr) {
+        // The order is already gone, so a retry would find nothing to do.
+        // Say so loudly instead; the stock count needs a manual look.
+        console.error("[stripe] abandoned order removed but stock not returned:", orderId, stockErr.message);
+        return true;
+      }
+    }
+    console.log(`[stripe] cleared abandoned order ${orderId}`);
+    return true;
   } catch (err) {
-    // Never throw: a failure here must not make Stripe retry forever.
-    console.error("[stripe] could not release stock for", orderId, err);
+    console.error("[stripe] could not clear abandoned order", orderId, err);
+    return false;
   }
 }

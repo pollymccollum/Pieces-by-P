@@ -32,6 +32,7 @@ export function CheckoutView({
   shipCents,
   totalCents,
   venmoHandle,
+  venmoOffered,
   cardAvailable,
   onBack,
   onPlaced,
@@ -45,12 +46,18 @@ export function CheckoutView({
   shipCents: number;
   totalCents: number;
   venmoHandle: string;
+  venmoOffered: boolean;
   cardAvailable: boolean;
   onBack: () => void;
   onPlaced: (order: PlacedOrder, ship: ShippingInput) => void;
 }) {
   const [ship, setShip] = useState<ShippingInput>(EMPTY_SHIP);
-  const [pay, setPay] = useState<"card" | "venmo">(cardAvailable ? "card" : "venmo");
+  const [pay, setPay] = useState<"card" | "venmo">(
+    cardAvailable || !venmoOffered ? "card" : "venmo"
+  );
+  // Neither card nor Venmo switched on: say so rather than offer a button
+  // that can only fail.
+  const noWayToPay = !cardAvailable && !venmoOffered;
   const [touched, setTouched] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -64,7 +71,7 @@ export function CheckoutView({
   const submit = () => {
     setTouched(true);
     setError(null);
-    if (!requiredOk || lines.length === 0) return;
+    if (!requiredOk || lines.length === 0 || noWayToPay) return;
 
     const cart = lines.map((l) => ({
       productId: l.product.id,
@@ -75,7 +82,11 @@ export function CheckoutView({
 
     if (pay === "card") {
       if (!cardAvailable) {
-        setError("Card checkout isn't switched on yet. Choose Venmo for now.");
+        setError(
+          venmoOffered
+            ? "Card checkout isn't switched on yet. Choose Venmo for now."
+            : "Card checkout isn't switched on yet."
+        );
         return;
       }
       start(async () => {
@@ -85,6 +96,11 @@ export function CheckoutView({
         if (res.ok) window.location.href = res.url;
         else setError(res.error);
       });
+      return;
+    }
+
+    if (!venmoOffered) {
+      setError("Venmo isn't available right now. Please pay by card.");
       return;
     }
 
@@ -206,21 +222,30 @@ export function CheckoutView({
                 </div>
               </div>
 
-              <div
-                className={`pp-payopt ${pay === "venmo" ? "on" : ""}`}
-                onClick={() => setPay("venmo")}
-              >
-                <span className="pp-radio" />
-                <div>
-                  <div style={{ fontSize: 14 }}>Venmo</div>
-                  <div className="pp-note">
-                    Place your order now, then send {money(totalCents)}
-                    {venmoHandle ? <> to {venmoHandle}</> : null} on Venmo. We&apos;ll give you an
-                    order number to put in the note.
+              {/* Only when she takes Venmo and has a real handle set — see
+                  venmoIsOffered in lib/types.ts. */}
+              {venmoOffered && (
+                <div
+                  className={`pp-payopt ${pay === "venmo" ? "on" : ""}`}
+                  onClick={() => setPay("venmo")}
+                >
+                  <span className="pp-radio" />
+                  <div>
+                    <div style={{ fontSize: 14 }}>Venmo</div>
+                    <div className="pp-note">
+                      Place your order now, then send {money(totalCents)} to {venmoHandle} on
+                      Venmo. We&apos;ll give you an order number to put in the note.
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
+
+            {noWayToPay && (
+              <p className="pp-hint">
+                Online checkout isn&apos;t open right now. Please get in touch to order.
+              </p>
+            )}
 
             {touched && !requiredOk && (
               <p className="pp-hint">Add the required fields marked * to place the order.</p>
@@ -258,7 +283,7 @@ export function CheckoutView({
             <button
               className="pp-btn sage"
               style={{ width: "100%", marginTop: 16 }}
-              disabled={lines.length === 0 || pending}
+              disabled={lines.length === 0 || pending || noWayToPay}
               onClick={submit}
             >
               {pending

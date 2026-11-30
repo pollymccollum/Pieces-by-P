@@ -748,6 +748,23 @@ export function ContentEditor({ initial }: { initial: SiteSettingsData }) {
         </div>
 
         <div className="ad-field" style={{ marginTop: 14 }}>
+          <label className="ad-toggle ad-notifyrow">
+            <input
+              type="checkbox"
+              checked={s.acceptVenmo !== false}
+              onChange={(e) => patch({ acceptVenmo: e.target.checked })}
+            />
+            <span>
+              <b>Offer Venmo at checkout</b>
+              <span className="ad-help">
+                Untick to take card payments only. Venmo disappears from checkout as
+                soon as you save. Venmo orders already placed stay on your Orders page.
+              </span>
+            </span>
+          </label>
+        </div>
+
+        <div className="ad-field" style={{ marginTop: 14 }}>
           <span className="ad-lbl">Venmo handle</span>
           <input
             className="pp-input"
@@ -756,8 +773,8 @@ export function ContentEditor({ initial }: { initial: SiteSettingsData }) {
             onChange={(e) => patch({ venmoHandle: e.target.value })}
           />
           <span className="ad-help">
-            Shown on your Orders page so you know which account to check when a Venmo
-            payment comes in. Leave blank if you don&apos;t take Venmo.
+            The account customers are told to pay. Venmo only shows at checkout once
+            this holds your real handle, so it can never send someone to the wrong account.
           </span>
         </div>
 

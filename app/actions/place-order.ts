@@ -14,6 +14,7 @@ import {
   type ShippingInput,
 } from "@/lib/order-utils";
 import { isRateLimited, RATE_LIMIT_MESSAGE } from "@/lib/rate-limit";
+import { venmoIsOffered } from "@/lib/types";
 
 export type PlacedOrder = {
   orderNumber: string;
@@ -52,6 +53,12 @@ export async function placeVenmoOrder(
   }
 
   const [products, settings] = await Promise.all([getProducts(), getSiteSettings()]);
+
+  // Checked here as well as hidden in checkout: a page left open from before
+  // she switched Venmo off could still send this request.
+  if (!venmoIsOffered(settings)) {
+    return { ok: false, error: "Venmo isn't available right now. Please pay by card." };
+  }
 
   const priced = priceOrder(cart, products, settings);
   if (!priced.ok) return { ok: false, error: priced.error };

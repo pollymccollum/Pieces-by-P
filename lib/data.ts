@@ -22,6 +22,7 @@ const FALLBACK_SETTINGS: SiteSettingsData = {
   freeShipOver: 50,
   flatShip: 5,
   venmoHandle: "",
+  acceptVenmo: true,
   categories: ["Necklaces", "Bracelets", "Chokers", "Charms"],
   heroImageUrl: null,
   heroImageMobileUrl: null,
@@ -351,6 +352,13 @@ export async function getOrdersForOwner(): Promise<Order[]> {
     .select(
       "id, order_number, created_at, customer_name, customer_email, customer_phone, customer_instagram, address1, address2, city, state, zip, country, notes, subtotal_cents, shipping_cents, total_cents, payment_method, payment_status, paid_at, fulfillment_status, archived_at, confirmation_email, order_items(id, product_name, unit_price_cents, quantity, customization, color, line_total_cents)"
     )
+    // A card order that is still unpaid AND has a Stripe session is a
+    // checkout in progress, or one that was abandoned. It isn't an order
+    // yet and there's nothing she can do about it, so it stays off the
+    // board until Stripe says it's paid (the webhook also deletes it if
+    // the checkout expires). A card order with no session is one she
+    // typed in herself, and stays visible.
+    .or("payment_method.neq.card,payment_status.neq.pending,stripe_session_id.is.null")
     .order("created_at", { ascending: false }); // newest first
 
   // Log before falling back. An empty list is indistinguishable from a
