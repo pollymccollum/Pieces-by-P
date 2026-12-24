@@ -3,10 +3,12 @@ import type { EmailContent, EmailCopy, Order } from "@/lib/types";
 import { sendMail, isEmailConfigured } from "./client";
 import { orderEmailBudgetSpent } from "@/lib/rate-limit";
 import {
+  bankPaymentFailed,
   contactReceived,
   orderConfirmation,
   orderShipped,
   ownerNewMessage,
+  ownerBankPaymentFailed,
   ownerNewOrder,
   ownerOrphanPayment,
   paymentReceived,
@@ -229,6 +231,44 @@ export async function sendVenmoReminderEmail(
     to: order.customer_email,
     replyTo: replyToFor(contactEmail),
   });
+}
+
+// A delayed bank payment bounced. Tells the customer first, then Polly —
+// her copy says whether the customer was reached, so she knows if she
+// needs to write herself. Never throws.
+export async function sendBankPaymentFailedEmails(args: {
+  brand: string;
+  customerName: string;
+  customerEmail: string | null;
+  orderNumber: string;
+  totalCents: number;
+  contactEmail?: string;
+}): Promise<void> {
+  if (!isEmailConfigured()) return;
+
+  let customerTold = false;
+  if (args.customerEmail) {
+    const res = await sendMail({
+      ...bankPaymentFailed(args),
+      to: args.customerEmail,
+      replyTo: replyToFor(args.contactEmail),
+    });
+    customerTold = res.sent;
+  }
+
+  const ownerTo = ownerInbox(args.contactEmail);
+  if (!ownerTo) return;
+  await sendMail(
+    ownerBankPaymentFailed({
+      ownerTo,
+      brand: args.brand,
+      customerName: args.customerName,
+      customerEmail: args.customerEmail,
+      orderNumber: args.orderNumber,
+      totalCents: args.totalCents,
+      customerTold,
+    })
+  );
 }
 
 // Tells Polly that Stripe took a card payment for an order that no longer

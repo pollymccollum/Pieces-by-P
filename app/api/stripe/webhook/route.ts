@@ -3,7 +3,12 @@ import type Stripe from "stripe";
 import { getStripe, isWebhookConfigured } from "@/lib/stripe";
 import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 import { getSiteSettings } from "@/lib/data";
-import { alertOwnerOfOrphanPayment, formatAddress, sendNewOrderEmails } from "@/lib/email";
+import {
+  alertOwnerOfOrphanPayment,
+  formatAddress,
+  sendBankPaymentFailedEmails,
+  sendNewOrderEmails,
+} from "@/lib/email";
 
 // Stripe calls this when a payment finishes. It's a public URL on the open
 // internet, so the signature check below is the only thing separating a real
@@ -48,22 +53,73 @@ export async function POST(req: NextRequest) {
   }
 
   // An abandoned checkout: the customer reached Stripe and never paid.
-  // Its stock was reserved when the session was created, so hand it back —
-  // otherwise a few abandoned carts quietly mark real pieces sold out — and
-  // remove the order, which was never a real sale.
-  //
-  // async_payment_failed is the same situation arriving later: a bank
-  // payment that was started at checkout and then bounced. abandonOrder
-  // only acts on an order still pending, so a paid one is never touched.
-  if (
-    event.type === "checkout.session.expired" ||
-    event.type === "checkout.session.async_payment_failed"
-  ) {
+  // Its stock goes back and the order — never a real sale — is removed, in
+  // one all-or-nothing database step (settle_unpaid_checkout). If that step
+  // fails, nothing changed, and the 500 makes Stripe deliver it again.
+  if (event.type === "checkout.session.expired") {
     const session = event.data.object as Stripe.Checkout.Session;
     const orderId = session.metadata?.order_id;
-    if (orderId && !(await abandonOrder(orderId))) {
-      // A database error, not a decision. 500 so Stripe tries again.
+    if (!orderId) return NextResponse.json({ received: true });
+
+    const { error: settleErr } = await getSupabaseServiceClient().rpc("settle_unpaid_checkout", {
+      p_order_id: orderId,
+      p_outcome: "abandoned",
+    });
+    if (settleErr) {
+      console.error("[stripe] could not clear expired checkout:", orderId, settleErr.message);
       return NextResponse.json({ error: "cleanup failed" }, { status: 500 });
+    }
+    return NextResponse.json({ received: true });
+  }
+
+  // A delayed bank payment that bounced. Unlike an abandoned checkout, the
+  // customer believes they ordered — so the order is KEPT, marked failed,
+  // its stock returned in the same step, and both the customer and Polly
+  // are emailed. Only possible if a delayed payment method is switched on.
+  if (event.type === "checkout.session.async_payment_failed") {
+    const session = event.data.object as Stripe.Checkout.Session;
+    const orderId = session.metadata?.order_id;
+    if (!orderId) return NextResponse.json({ received: true });
+
+    const db = getSupabaseServiceClient();
+    const { data: outcome, error: settleErr } = await db.rpc("settle_unpaid_checkout", {
+      p_order_id: orderId,
+      p_outcome: "failed",
+    });
+    if (settleErr) {
+      console.error("[stripe] could not record failed bank payment:", orderId, settleErr.message);
+      return NextResponse.json({ error: "update failed" }, { status: 500 });
+    }
+
+    // Email only on the delivery that actually made the change, so a
+    // repeat from Stripe can't send the customer a second message.
+    if (outcome === "failed") {
+      try {
+        const [settings, orderRes] = await Promise.all([
+          getSiteSettings(),
+          db
+            .from("orders")
+            .select("order_number, customer_name, customer_email, total_cents")
+            .eq("id", orderId)
+            .maybeSingle(),
+        ]);
+        const o = orderRes.data;
+        if (o) {
+          await sendBankPaymentFailedEmails({
+            brand: settings.brand,
+            customerName: o.customer_name,
+            customerEmail: o.customer_email,
+            orderNumber: o.order_number,
+            totalCents: o.total_cents,
+            contactEmail: settings.contact.email,
+          });
+        }
+      } catch (err) {
+        // The failure is recorded on the order; she sees it on her board.
+        console.error("[stripe] bank payment failed but emails didn't send:", err);
+      }
+    } else if (outcome === "not_pending") {
+      console.warn(`[stripe] async_payment_failed for order ${orderId} that is already paid`);
     }
     return NextResponse.json({ received: true });
   }
@@ -90,12 +146,32 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ received: true });
   }
 
-  // Belt and braces: only mark paid if Stripe says it actually is.
+  const supabase = getSupabaseServiceClient();
+
+  // Only mark paid if Stripe says it actually is. A checkout that finished
+  // with a delayed bank payment arrives here unpaid: the customer is done,
+  // the money is on its way. Mark it 'processing' so it appears on Polly's
+  // board ("don't ship yet") instead of staying hidden as an open checkout;
+  // async_payment_succeeded then marks it paid through the path below.
   if (session.payment_status !== "paid") {
+    if (event.type === "checkout.session.completed") {
+      const { error: procErr } = await supabase
+        .from("orders")
+        .update({
+          checkout_state: "processing",
+          stripe_session_id: session.id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", orderId)
+        .eq("payment_status", "pending")
+        .or("checkout_state.is.null,checkout_state.eq.open");
+      if (procErr) {
+        console.error("[stripe] could not mark bank payment processing:", orderId, procErr.message);
+        return NextResponse.json({ error: "update failed" }, { status: 500 });
+      }
+    }
     return NextResponse.json({ received: true });
   }
-
-  const supabase = getSupabaseServiceClient();
 
   // Stripe retries webhooks, so this can arrive more than once. Filtering on
   // payment_status = 'pending' makes a repeat delivery a no-op instead of
@@ -228,62 +304,4 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json({ received: true });
-}
-
-// Clears away a checkout that will never be paid: removes the order and
-// returns the stock it was holding. Polly never saw it — unpaid checkouts
-// stay off her board — so nothing she's looking at changes.
-//
-// The delete carries the "still pending" condition itself, and the stock
-// goes back only if a row was actually removed. So a payment landing at
-// the same moment keeps both its order and its stock, a repeat delivery
-// finds nothing and does nothing, and stock can never be returned twice.
-//
-// Returns false only on a database error, so the caller can ask Stripe to
-// retry. Anything else (already paid, already gone) is a normal outcome.
-async function abandonOrder(orderId: string): Promise<boolean> {
-  try {
-    const db = getSupabaseServiceClient();
-
-    // Read the lines first: deleting the order removes them with it.
-    const { data: items, error: itemsErr } = await db
-      .from("order_items")
-      .select("product_id, quantity")
-      .eq("order_id", orderId);
-    if (itemsErr) {
-      console.error("[stripe] could not read abandoned order's items:", orderId, itemsErr.message);
-      return false;
-    }
-
-    const { data: removed, error: delErr } = await db
-      .from("orders")
-      .delete()
-      .eq("id", orderId)
-      .eq("payment_status", "pending")
-      .select("id");
-    if (delErr) {
-      console.error("[stripe] could not remove abandoned order:", orderId, delErr.message);
-      return false;
-    }
-    if (!removed || removed.length === 0) return true; // paid, or already cleared
-
-    const payload = (items ?? [])
-      .filter((i) => i.product_id)
-      .map((i) => ({ product_id: i.product_id, qty: i.quantity }));
-
-    if (payload.length > 0) {
-      const { error: stockErr } = await db.rpc("release_stock", { items: payload });
-      if (stockErr) {
-        // The order is already gone, so a retry would find nothing to do.
-        // Say so loudly instead; the stock count needs a manual look.
-        console.error("[stripe] abandoned order removed but stock not returned:", orderId, stockErr.message);
-        return true;
-      }
-    }
-    console.log(`[stripe] cleared abandoned order ${orderId}`);
-    return true;
-  } catch (err) {
-    console.error("[stripe] could not clear abandoned order", orderId, err);
-    return false;
-  }
 }

@@ -533,6 +533,87 @@ export function venmoReminder(args: {
   };
 }
 
+// ── 9. Bank payment failed (to the customer) ─────────────────
+// Only possible with a delayed bank payment, which the shop has switched
+// off — so this is insurance. Fixed wording on purpose: it's rare, and a
+// customer must never get a muddled message about money.
+export function bankPaymentFailed(args: {
+  brand: string;
+  customerName: string;
+  orderNumber: string;
+  totalCents: number;
+}): Mail {
+  const firstName = args.customerName.split(" ")[0] || "there";
+  const html = shell(
+    args.brand,
+    `Your payment didn't go through, ${firstName}`,
+    `
+    <p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:${INK};">
+      Your bank couldn't complete the ${esc(money(args.totalCents))} payment for order
+      ${esc(args.orderNumber)}, so you haven't been charged and the order won't be made.
+    </p>
+    <p style="margin:0;font-size:14px;line-height:1.65;color:${INK};">
+      If you'd still like it, you're welcome to order again — paying by card is quickest.
+      Questions? Just reply to this email.
+    </p>
+  `
+  );
+  const text = [
+    `Your payment didn't go through, ${firstName}`,
+    ``,
+    `Your bank couldn't complete the ${money(args.totalCents)} payment for order ${args.orderNumber},`,
+    `so you haven't been charged and the order won't be made.`,
+    ``,
+    `If you'd still like it, you're welcome to order again — paying by card is quickest.`,
+    `Questions? Just reply to this email.`,
+  ].join(NEWLINE);
+  return { to: "", subject: `Your ${args.brand} payment didn't go through`, html, text };
+}
+
+// ── 10. Bank payment failed (to Polly) ───────────────────────
+export function ownerBankPaymentFailed(args: {
+  ownerTo: string;
+  brand: string;
+  customerName: string;
+  customerEmail: string | null;
+  orderNumber: string;
+  totalCents: number;
+  customerTold: boolean;
+}): Mail {
+  const told = args.customerTold
+    ? "The customer has been emailed automatically, so there's nothing you need to send."
+    : "The customer could NOT be emailed automatically — worth reaching out yourself.";
+  const html = shell(
+    args.brand,
+    "A bank payment didn't go through",
+    `
+    <p style="margin:0 0 12px;font-size:14px;line-height:1.65;color:${INK};">
+      ${esc(args.customerName)}'s ${esc(money(args.totalCents))} bank payment for
+      ${esc(args.orderNumber)} bounced. No money arrived, and the pieces are back in stock.
+      Don't ship this order.
+    </p>
+    <p style="margin:0;font-size:14px;line-height:1.65;color:${INK};">
+      ${esc(told)}${args.customerEmail ? ` (${esc(args.customerEmail)})` : ""}
+    </p>
+  `
+  );
+  const text = [
+    `A bank payment didn't go through`,
+    ``,
+    `${args.customerName}'s ${money(args.totalCents)} bank payment for ${args.orderNumber} bounced.`,
+    `No money arrived, and the pieces are back in stock. Don't ship this order.`,
+    ``,
+    `${told}${args.customerEmail ? ` (${args.customerEmail})` : ""}`,
+  ].join(NEWLINE);
+  return {
+    to: args.ownerTo,
+    subject: `Bank payment failed: ${args.orderNumber}`,
+    html,
+    text,
+    ...(args.customerEmail ? { replyTo: args.customerEmail } : {}),
+  };
+}
+
 // ── 8. Card payment with no order (to Polly) ─────────────────
 // Stripe took money for an order that isn't in the database any more —
 // in practice, one deleted while its checkout was still open. The admin

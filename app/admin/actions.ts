@@ -257,12 +257,30 @@ export async function deleteOrder(orderId: string): Promise<ActionResult> {
 
   const { data: order, error: readErr } = await supabase
     .from("orders")
-    .select("id, order_number, fulfillment_status, payment_method, payment_status, created_at")
+    .select("id, order_number, fulfillment_status, payment_method, payment_status, created_at, checkout_state")
     .eq("id", orderId)
     .maybeSingle();
 
   if (readErr) return { ok: false, error: readErr.message };
   if (!order) return { ok: false, error: "That order no longer exists." };
+
+  // A paid order is her record of a sale — what she checks against Stripe
+  // and her taxes. It can be archived (tidied away, one click to undo) but
+  // never deleted, so no sale can ever disappear from the books.
+  if (order.payment_status === "paid") {
+    return {
+      ok: false,
+      error: `${order.order_number} is paid, so it's kept as your record of the sale. Archive it instead.`,
+    };
+  }
+
+  // A bank payment still on its way: the money may yet arrive.
+  if (order.checkout_state === "processing") {
+    return {
+      ok: false,
+      error: `${order.order_number} has a bank payment on its way, so it can't be deleted. It will turn Paid, or Failed, by itself.`,
+    };
+  }
 
   // An unpaid card order might be a checkout someone is still filling in on
   // Stripe's page. Refuse until Stripe can no longer take payment for it.
@@ -287,8 +305,9 @@ export async function deleteOrder(orderId: string): Promise<ActionResult> {
   // Read the lines before the cascade takes them. product_id is on the
   // table but not on the Order type the admin renders, so this is a direct
   // read rather than a reuse of the loaded order.
+  // A failed bank payment already had its stock returned when it failed.
   let putBack: { product_id: string; qty: number }[] = [];
-  if (order.fulfillment_status !== "shipped") {
+  if (order.fulfillment_status !== "shipped" && order.checkout_state !== "failed") {
     const { data: items } = await supabase
       .from("order_items")
       .select("product_id, quantity")

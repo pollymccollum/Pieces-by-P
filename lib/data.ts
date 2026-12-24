@@ -5,6 +5,7 @@ import type {
   EmailCopy,
   FulfillmentStatus,
   Message,
+  CheckoutState,
   Order,
   PaymentMethod,
   PaymentStatus,
@@ -345,20 +346,28 @@ export type OrderStats = {
   archivedCount: number;
 };
 
+// How long an unpaid website checkout stays hidden before it's treated as
+// stuck and shown. Comfortably past Stripe's 30-minute expiry.
+const STUCK_CHECKOUT_MS = 2 * 60 * 60 * 1000;
+
 export async function getOrdersForOwner(): Promise<Order[]> {
   const supabase = await getSupabaseAuthClient();
   const { data, error } = await supabase
     .from("orders")
     .select(
-      "id, order_number, created_at, customer_name, customer_email, customer_phone, customer_instagram, address1, address2, city, state, zip, country, notes, subtotal_cents, shipping_cents, total_cents, payment_method, payment_status, paid_at, fulfillment_status, archived_at, confirmation_email, order_items(id, product_name, unit_price_cents, quantity, customization, color, line_total_cents)"
+      "id, order_number, created_at, customer_name, customer_email, customer_phone, customer_instagram, address1, address2, city, state, zip, country, notes, subtotal_cents, shipping_cents, total_cents, payment_method, payment_status, paid_at, fulfillment_status, archived_at, confirmation_email, checkout_state, order_items(id, product_name, unit_price_cents, quantity, customization, color, line_total_cents)"
     )
-    // A card order that is still unpaid AND has a Stripe session is a
-    // checkout in progress, or one that was abandoned. It isn't an order
-    // yet and there's nothing she can do about it, so it stays off the
-    // board until Stripe says it's paid (the webhook also deletes it if
-    // the checkout expires). A card order with no session is one she
-    // typed in herself, and stays visible.
-    .or("payment_method.neq.card,payment_status.neq.pending,stripe_session_id.is.null")
+    // A website checkout that's still 'open' and unpaid isn't a sale yet —
+    // the customer is on Stripe's page, or left it — so it stays off the
+    // board. The webhook deletes it when the checkout expires. One still
+    // 'open' after STUCK_CHECKOUT_MS can't be paid any more (Stripe's page
+    // lasts 30 minutes), so something went wrong: it comes back into view
+    // to be dealt with rather than sitting hidden holding stock.
+    // 'processing' and 'failed' checkouts, Venmo and manual orders always show.
+    .or(
+      `checkout_state.is.null,checkout_state.neq.open,payment_status.neq.pending,` +
+        `created_at.lt."${new Date(Date.now() - STUCK_CHECKOUT_MS).toISOString()}"`
+    )
     .order("created_at", { ascending: false }); // newest first
 
   // Log before falling back. An empty list is indistinguishable from a
@@ -375,6 +384,7 @@ export async function getOrdersForOwner(): Promise<Order[]> {
     dateLabel: formatOrderDate(o.created_at),
     archived_at: o.archived_at ?? null,
     confirmation_email: o.confirmation_email ?? null,
+    checkout_state: (o.checkout_state ?? null) as CheckoutState | null,
     customer_name: o.customer_name,
     customer_email: o.customer_email,
     customer_phone: o.customer_phone,
@@ -416,7 +426,10 @@ export function summariseOrders(orders: Order[]): OrderStats {
     paidThisWeekCents: orders
       .filter((o) => o.payment_status === "paid" && new Date(o.created_at).getTime() >= weekAgo)
       .reduce((sum, o) => sum + o.total_cents, 0),
-    awaitingPaymentCount: live.filter((o) => o.payment_status === "pending").length,
+    // A bounced bank payment isn't awaited any more — it failed.
+    awaitingPaymentCount: live.filter(
+      (o) => o.payment_status === "pending" && o.checkout_state !== "failed"
+    ).length,
     archivedCount: orders.length - live.length,
   };
 }

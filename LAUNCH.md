@@ -230,6 +230,7 @@ files contain `drop table` or `delete from`.
 | 12 | `add-status-constraints.sql` | Stops the database accepting a status nothing renders |
 | 13 | `add-color-options.sql` | Colour choices per piece, and the colour on each order line |
 | 14 | `lock-public-inserts.sql` | Only the server can create orders and messages — run **after** the code that needs it is deployed |
+| 15 | `add-checkout-state.sql` | Tracks website card checkouts, and settles unpaid ones in one safe step — run **before** the code that needs it is deployed |
 
 In practice you don't run these one at a time — `setup-new-project.sql`
 contains all of them, in this order, and is regenerated from them.
@@ -632,6 +633,16 @@ Worth re-running after any schema change, and once more at launch.
 - New features or bugs still need Jack — normal software maintenance, and
   separate from running the shop.
 - Jack works via **her** logins rather than holding parallel access.
+
+### Still to add
+
+- **Privacy policy page.** The shop stores customers' names, emails, shipping
+  addresses and (optionally) phone numbers to fulfil orders — card details
+  stay with Stripe and never reach the site. A shop collecting that is
+  generally expected to post a privacy policy saying what it collects and
+  why (California, for one, requires it for sites its residents use). Get
+  short standard wording reviewed by someone qualified, then Jack adds it as
+  a page linked from the footer and checkout. Noted Dec 2026.
 
 ## 11. Keeping it working for years, not weeks
 

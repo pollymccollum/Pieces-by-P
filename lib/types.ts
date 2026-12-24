@@ -302,8 +302,16 @@ export type Order = {
   // Whether the customer's confirmation actually went out. null = email
   // isn't switched on, which is a setting rather than a fault.
   confirmation_email: "sent" | "failed" | "skipped" | null;
+  // Only set on website card checkouts — see supabase/add-checkout-state.sql.
+  // null for Venmo, manual orders, and anything created before it existed.
+  checkout_state: CheckoutState | null;
   items: OrderItem[];
 };
+
+//   open       — on, or abandoned at, Stripe's payment page. Not a sale yet.
+//   processing — checkout done, a bank payment still on its way. Don't ship.
+//   failed     — that bank payment bounced. Stock already returned.
+export type CheckoutState = "open" | "processing" | "failed";
 
 // Page sections Polly can show/hide and reorder from the site editor.
 // 'shop' is deliberately not hideable (it's a store) but can be moved.

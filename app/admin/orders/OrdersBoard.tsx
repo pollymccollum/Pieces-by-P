@@ -483,6 +483,27 @@ export function OrdersBoard({
               </div>
             )}
 
+            {/* Website card checkouts that need explaining. Each is said in
+                plain words on the order itself. */}
+            {o.payment_status === "pending" && o.checkout_state === "processing" && (
+              <p className="oa-mailwarn">
+                Bank payment on its way — don&apos;t ship yet. This turns Paid by itself when the
+                money lands, usually within a few days.
+              </p>
+            )}
+            {o.payment_status === "pending" && o.checkout_state === "failed" && (
+              <p className="oa-mailwarn">
+                Bank payment failed — no money arrived, and the pieces are back in stock.
+                Don&apos;t ship it. The customer was emailed; you can archive or delete this.
+              </p>
+            )}
+            {o.payment_status === "pending" && o.checkout_state === "open" && (
+              <p className="oa-mailwarn">
+                This checkout never finished on Stripe, and nothing was charged. Safe to delete —
+                its pieces go back into stock.
+              </p>
+            )}
+
             {/* A confirmation that didn't reach the customer, said where she
                 is already looking rather than in a log nobody reads. */}
             {(o.confirmation_email === "failed" || o.confirmation_email === "skipped") && (
@@ -521,7 +542,7 @@ export function OrdersBoard({
                   {o.payment_status === "paid" && (
                     <b> This one is marked paid — you&apos;ll lose your record of the sale.</b>
                   )}
-                  {o.fulfillment_status !== "shipped" && (
+                  {o.fulfillment_status !== "shipped" && o.checkout_state !== "failed" && (
                     <span> Its pieces go back into stock.</span>
                   )}
                 </div>
@@ -553,9 +574,14 @@ export function OrdersBoard({
                 >
                   {o.archived_at ? "Put back on the board" : "Archive"}
                 </button>
-                <button className="oa-delete" onClick={() => setConfirmId(o.id)}>
-                  Delete order
-                </button>
+                {/* Paid orders are her record of a sale, and a bank payment in
+                    flight may still land — neither can be deleted (the server
+                    refuses too; this just doesn't offer it). */}
+                {o.payment_status !== "paid" && o.checkout_state !== "processing" && (
+                  <button className="oa-delete" onClick={() => setConfirmId(o.id)}>
+                    Delete order
+                  </button>
+                )}
               </div>
             )}
           </div>

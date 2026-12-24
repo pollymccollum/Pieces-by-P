@@ -25,6 +25,7 @@ const FILES = [
   "add-status-constraints.sql",
   "add-color-options.sql",
   "lock-public-inserts.sql",
+  "add-checkout-state.sql",
 ];
 
 // Deliberately left out of the combined file, each for its own reason.

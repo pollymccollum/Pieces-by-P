@@ -103,6 +103,10 @@ export async function startCardCheckout(
       payment_method: "card",
       payment_status: "pending", // the webhook makes it 'paid'
       fulfillment_status: "new",
+      // Marks this as a website checkout from the very first moment, so
+      // it's hidden from Polly's board even if the Stripe call below is
+      // slow or never returns. See getOrdersForOwner in lib/data.ts.
+      checkout_state: "open",
     });
 
     if (!orderErr) break;
@@ -114,19 +118,29 @@ export async function startCardCheckout(
     return { ok: false, error: "Something went wrong saving your order. Please try again." };
   }
 
-  // From here the order row exists. If the checkout can't go ahead, remove
-  // it as well as handing the stock back: nobody will ever pay for it.
+  // From here the order row and its items exist. If the payment page can't
+  // be opened, nobody will ever pay for it: hand the stock back and remove
+  // the order in one all-or-nothing step. If even that fails, the order
+  // stays hidden as 'open', then shows on her board as stuck after two
+  // hours with its stock still held, where deleting it returns the stock
+  // exactly once.
   const discard = async () => {
-    await release();
-    const { error: delErr } = await db.from("orders").delete().eq("id", orderId);
-    if (delErr) console.error("[order] couldn't remove failed card order:", orderId, delErr.message);
+    const { error: settleErr } = await db.rpc("settle_unpaid_checkout", {
+      p_order_id: orderId,
+      p_outcome: "abandoned",
+    });
+    if (settleErr) console.error("[order] couldn't clear failed card order:", orderId, settleErr.message);
   };
 
   const { error: itemsErr } = await db
     .from("order_items")
     .insert(lines.map((l) => ({ ...l, order_id: orderId })));
   if (itemsErr) {
-    await discard();
+    // The items didn't save, so the database can't work out what to give
+    // back — return the reservation directly, then remove the empty order.
+    await release();
+    const { error: delErr } = await db.from("orders").delete().eq("id", orderId);
+    if (delErr) console.error("[order] couldn't remove empty card order:", orderId, delErr.message);
     return { ok: false, error: "Something went wrong saving your order. Please try again." };
   }
 
@@ -182,10 +196,8 @@ export async function startCardCheckout(
       return { ok: false, error: "Couldn't start the payment. Please try again." };
     }
 
-    // Recorded now rather than only once it's paid: an unpaid card order
-    // with a session is a checkout in progress and stays off Polly's
-    // board, while one without is a card sale she entered herself. If
-    // this write fails, the only cost is that the order shows as Unpaid.
+    // Recorded now rather than only once it's paid, so the order can be
+    // matched to its Stripe checkout. Nothing depends on it succeeding.
     const { error: linkErr } = await db
       .from("orders")
       .update({ stripe_session_id: session.id })
