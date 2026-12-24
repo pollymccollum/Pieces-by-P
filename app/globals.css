@@ -1804,6 +1804,15 @@ button {
   .pp-wrap {
     padding: 0 16px;
   }
+  /* iPhones zoom the whole page in when you tap a field whose text is
+     under 16px, and leave it zoomed. Checkout and the contact form were
+     14px, so every tap jumped the page. 16px on phones only; desktops keep
+     the smaller, tidier size. */
+  .pp-input,
+  .pp-textarea,
+  .pp-select {
+    font-size: 16px;
+  }
 }
 @media (min-width: 641px) {
   .pp-grid {

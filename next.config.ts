@@ -1,6 +1,28 @@
 import type { NextConfig } from "next";
 
+// Sent with every page. Each one closes a door the shop never uses:
+//   frame-ancestors / X-Frame-Options — no other site may load these pages
+//     inside its own. Otherwise someone could hide her admin in an invisible
+//     frame and trick her into clicking a button ("clickjacking"). Stripe's
+//     checkout is a normal page visit, not a frame, so it's unaffected.
+//   Referrer-Policy — other sites see only "came from piecesbyp.com", never
+//     the full address, which can carry an order number.
+//   Permissions-Policy — the shop never needs the camera, microphone or
+//     location, so nothing on its pages can ask for them.
+// HSTS and nosniff are already added by Netlify.
+const SECURITY_HEADERS = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+];
+
 const nextConfig: NextConfig = {
+  // Don't advertise which framework the site runs on.
+  poweredByHeader: false,
+  async headers() {
+    return [{ source: "/:path*", headers: SECURITY_HEADERS }];
+  },
   experimental: {
     serverActions: {
       // Photo uploads go through server actions, and those cap the request

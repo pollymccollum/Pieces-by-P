@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { getSiteSettings } from "@/lib/data";
 import { Badge } from "@/components/storefront/visuals";
+import { ClearCartOnSuccess } from "@/components/storefront/ClearCartOnSuccess";
 
 export const metadata = { title: "Order confirmed | Pieces by P" };
 
@@ -20,6 +21,7 @@ export default async function OrderSuccessPage({
 
   return (
     <div className="pp-root">
+      <ClearCartOnSuccess />
       <div className="pp-announce">Payment received</div>
       <div className="pp-confirm">
         <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>

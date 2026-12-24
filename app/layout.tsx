@@ -56,12 +56,36 @@ const FONT_VARS = [
 export async function generateMetadata(): Promise<Metadata> {
   const settings = await getSiteSettings();
   const where = settings.contact.location;
+  const title = `${settings.brand} | Handmade beaded jewelry`;
+  const description = `Handmade beaded necklaces, bracelets, chokers, and charms, made to order${
+    where ? ` in ${where}` : ""
+  }.`;
+
+  // The picture Instagram, iMessage, Facebook and the rest show when
+  // someone shares the shop: her collage, or her logo if there's no collage
+  // yet. It's a full Supabase address already, which these previews need.
+  // A piece's own page replaces this with that piece's photo.
+  const shareImage = settings.heroImageUrl || settings.logoUrl;
+  const site = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/$/, "");
 
   return {
-    title: `${settings.brand} | Handmade beaded jewelry`,
-    description: `Handmade beaded necklaces, bracelets, chokers, and charms, made to order${
-      where ? ` in ${where}` : ""
-    }.`,
+    ...(site ? { metadataBase: new URL(site) } : {}),
+    title,
+    description,
+    openGraph: {
+      type: "website",
+      siteName: settings.brand,
+      title,
+      description,
+      ...(site ? { url: site } : {}),
+      ...(shareImage ? { images: [{ url: shareImage, alt: settings.brand }] } : {}),
+    },
+    twitter: {
+      card: shareImage ? "summary_large_image" : "summary",
+      title,
+      description,
+      ...(shareImage ? { images: [shareImage] } : {}),
+    },
   };
 }
 
