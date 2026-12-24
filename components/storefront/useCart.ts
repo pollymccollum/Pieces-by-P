@@ -89,6 +89,36 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
+// Which cart lines were sent to Stripe, so the success page can remove
+// exactly those and nothing else. Kept for a day at most: a payment page
+// lasts 30 minutes, so anything older is a checkout that never finished.
+const CHECKOUT_KEY = "pp-checkout-lines-v1";
+const CHECKOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export function rememberCheckoutLines(lineIds: string[]): void {
+  try {
+    window.localStorage.setItem(CHECKOUT_KEY, JSON.stringify({ lineIds, at: Date.now() }));
+  } catch {
+    // Storage unavailable: the success page simply won't touch the cart.
+  }
+}
+
+// Reads the remembered lines and forgets them, so they're used once.
+export function takeCheckoutLines(): string[] {
+  try {
+    const raw = window.localStorage.getItem(CHECKOUT_KEY);
+    window.localStorage.removeItem(CHECKOUT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { lineIds?: unknown; at?: unknown };
+    if (typeof parsed.at !== "number" || Date.now() - parsed.at > CHECKOUT_MAX_AGE_MS) return [];
+    return Array.isArray(parsed.lineIds)
+      ? parsed.lineIds.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function write(value: CartItem[]) {
   try {
     window.localStorage.setItem(KEY, JSON.stringify(value));

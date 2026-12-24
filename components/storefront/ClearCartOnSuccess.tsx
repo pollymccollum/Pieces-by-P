@@ -1,23 +1,23 @@
 "use client";
 
 import { useEffect } from "react";
-import { useCart } from "./useCart";
+import { takeCheckoutLines, useCart } from "./useCart";
 
-// Empties the cart once a card payment has gone through.
+// After a card payment, removes the pieces that were paid for from the cart.
 //
-// The Venmo path clears the cart itself, because it never leaves the site.
-// A card payment does — the customer pays on Stripe's page and comes back
-// here — so without this they returned to a full cart and badge, and could
-// pay for the same pieces again. Renders nothing.
-//
-// Safe even though anyone can open this page by hand: the worst it can do
-// is empty that visitor's own cart.
+// Only those pieces: checkout remembers exactly which cart lines it sent to
+// Stripe (rememberCheckoutLines), and those are the only ones taken out
+// here. Anything added since, in another tab say, stays put. If nothing was
+// remembered — a different browser, or someone opening this page by hand —
+// the cart is left alone. Renders nothing.
 export function ClearCartOnSuccess() {
   const { setCart } = useCart();
 
   useEffect(() => {
-    setCart([]);
-    // Once, on arrival. setCart writes to storage; re-running it is pointless.
+    const paid = takeCheckoutLines();
+    if (paid.length === 0) return;
+    setCart((prev) => prev.filter((line) => !paid.includes(line.lineId)));
+    // Once, on arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

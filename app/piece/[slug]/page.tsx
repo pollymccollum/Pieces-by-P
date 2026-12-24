@@ -26,7 +26,12 @@ export async function generateMetadata(props: PageProps<"/piece/[slug]">): Promi
   return {
     title: `${product.name} · ${settings.brand}`,
     description: product.description?.slice(0, 155) || `${product.name}, handmade to order.`,
+    // A page's openGraph replaces the layout's rather than merging with
+    // it, so the shared fields are repeated here.
     openGraph: {
+      type: "website",
+      siteName: settings.brand,
+      url: `/piece/${slug}`,
       title: product.name,
       description: product.description?.slice(0, 155) || undefined,
       images: cover ? [cover] : undefined,

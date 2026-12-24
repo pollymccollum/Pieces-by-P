@@ -187,7 +187,9 @@ export async function startCardCheckout(
       // returns the pieces quickly instead of holding them for a day.
       // checkout.session.expired is what releases them — see the webhook.
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
-      success_url: `${site}/order/success?order=${encodeURIComponent(orderNumber)}`,
+      // Stripe fills in {CHECKOUT_SESSION_ID} itself. The success page uses
+      // it to ask Stripe whether the money has actually arrived.
+      success_url: `${site}/order/success?order=${encodeURIComponent(orderNumber)}&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${site}/order/cancelled?order=${encodeURIComponent(orderNumber)}`,
     });
 

@@ -4,9 +4,10 @@ import { renderSiteIcon } from "@/lib/site-icon";
 export const size = { width: 32, height: 32 };
 export const contentType = "image/png";
 
-// Rebuilt at most hourly, so a new collage shows up within the hour
-// without every visit fetching the photo again.
-export const revalidate = 3600;
+// Drawn when requested, not at build time: the build doesn't need to reach
+// Supabase, and a build that couldn't would otherwise bake in the fallback
+// icon. Caching is handled by the response's Cache-Control (one hour).
+export const dynamic = "force-dynamic";
 
 export default function Icon() {
   return renderSiteIcon(size.width);

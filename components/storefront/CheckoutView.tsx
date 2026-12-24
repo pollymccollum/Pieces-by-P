@@ -7,6 +7,7 @@ import { placeVenmoOrder, type PlacedOrder } from "@/app/actions/place-order";
 import { startCardCheckout } from "@/app/actions/card-checkout";
 import type { ShippingInput } from "@/lib/order-utils";
 import { BrandMark } from "./visuals";
+import { rememberCheckoutLines } from "./useCart";
 
 const EMPTY_SHIP: ShippingInput = {
   name: "",
@@ -92,8 +93,12 @@ export function CheckoutView({
       start(async () => {
         const res = await startCardCheckout(cart, ship);
         // Hand off to Stripe's hosted payment page. The order already exists
-        // as pending; their webhook marks it paid.
-        if (res.ok) window.location.href = res.url;
+        // as pending; their webhook marks it paid. Remember which cart lines
+        // are being paid for, so the success page removes just those.
+        if (res.ok) {
+          rememberCheckoutLines(lines.map((l) => l.lineId));
+          window.location.href = res.url;
+        }
         else setError(res.error);
       });
       return;

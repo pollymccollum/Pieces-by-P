@@ -53,6 +53,21 @@ const FONT_VARS = [
   pinyon.variable,
 ].join(" ");
 
+// metadataBase lets pages give relative addresses in their share tags.
+// Parsed defensively: this runs for every page, admin included, and a
+// mistyped NEXT_PUBLIC_SITE_URL (say, missing https://) must cost only the
+// share tags their base, never take the site down.
+function siteBase(): { metadataBase?: URL } {
+  const raw = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (!raw) return {};
+  try {
+    return { metadataBase: new URL(raw) };
+  } catch {
+    console.error("[metadata] NEXT_PUBLIC_SITE_URL isn't a full address:", raw);
+    return {};
+  }
+}
+
 export async function generateMetadata(): Promise<Metadata> {
   const settings = await getSiteSettings();
   const where = settings.contact.location;
@@ -64,27 +79,23 @@ export async function generateMetadata(): Promise<Metadata> {
   // The picture Instagram, iMessage, Facebook and the rest show when
   // someone shares the shop: her collage, or her logo if there's no collage
   // yet. It's a full Supabase address already, which these previews need.
-  // A piece's own page replaces this with that piece's photo.
+  //
+  // Deliberately no title, description or url here, and no twitter block:
+  // every page inherits these, and those fields would make every shared
+  // link (About, Contact, a piece) announce itself as the home page.
+  // Without them, previews use each page's own title and description, and
+  // Next builds the twitter tags from each page's openGraph — so a piece's
+  // page, which sets its own, previews as that piece everywhere.
   const shareImage = settings.heroImageUrl || settings.logoUrl;
-  const site = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/$/, "");
 
   return {
-    ...(site ? { metadataBase: new URL(site) } : {}),
+    ...siteBase(),
     title,
     description,
     openGraph: {
       type: "website",
       siteName: settings.brand,
-      title,
-      description,
-      ...(site ? { url: site } : {}),
       ...(shareImage ? { images: [{ url: shareImage, alt: settings.brand }] } : {}),
-    },
-    twitter: {
-      card: shareImage ? "summary_large_image" : "summary",
-      title,
-      description,
-      ...(shareImage ? { images: [shareImage] } : {}),
     },
   };
 }
