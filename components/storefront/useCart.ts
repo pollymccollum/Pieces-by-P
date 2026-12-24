@@ -89,31 +89,51 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-// Which cart lines were sent to Stripe, so the success page can remove
-// exactly those and nothing else. Kept for a day at most: a payment page
-// lasts 30 minutes, so anything older is a checkout that never finished.
+// Which cart lines were sent to Stripe, and how many of each, so the
+// success page can take off exactly what was paid for. A line's quantity
+// can grow after checkout starts (adding the same piece again tops up the
+// existing line), so the quantity matters, not just the line. Kept for a
+// day at most: a payment page lasts 30 minutes, so anything older is a
+// checkout that never finished.
 const CHECKOUT_KEY = "pp-checkout-lines-v1";
 const CHECKOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-export function rememberCheckoutLines(lineIds: string[]): void {
+export type PaidLine = { lineId: string; qty: number };
+
+export function rememberCheckoutLines(lines: PaidLine[]): void {
   try {
-    window.localStorage.setItem(CHECKOUT_KEY, JSON.stringify({ lineIds, at: Date.now() }));
+    window.localStorage.setItem(CHECKOUT_KEY, JSON.stringify({ lines, at: Date.now() }));
   } catch {
     // Storage unavailable: the success page simply won't touch the cart.
   }
 }
 
 // Reads the remembered lines and forgets them, so they're used once.
-export function takeCheckoutLines(): string[] {
+export function takeCheckoutLines(): PaidLine[] {
   try {
     const raw = window.localStorage.getItem(CHECKOUT_KEY);
     window.localStorage.removeItem(CHECKOUT_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as { lineIds?: unknown; at?: unknown };
+    const parsed = JSON.parse(raw) as { lines?: unknown; lineIds?: unknown; at?: unknown };
     if (typeof parsed.at !== "number" || Date.now() - parsed.at > CHECKOUT_MAX_AGE_MS) return [];
-    return Array.isArray(parsed.lineIds)
-      ? parsed.lineIds.filter((id): id is string => typeof id === "string")
-      : [];
+
+    if (Array.isArray(parsed.lines)) {
+      return parsed.lines.filter(
+        (l): l is PaidLine =>
+          !!l &&
+          typeof (l as PaidLine).lineId === "string" &&
+          Number.isFinite((l as PaidLine).qty) &&
+          (l as PaidLine).qty > 0
+      );
+    }
+    // Written by the previous version, which kept line ids only. Treat
+    // those as the whole line, which is what that version would have done.
+    if (Array.isArray(parsed.lineIds)) {
+      return parsed.lineIds
+        .filter((id): id is string => typeof id === "string")
+        .map((lineId) => ({ lineId, qty: Number.MAX_SAFE_INTEGER }));
+    }
+    return [];
   } catch {
     return [];
   }

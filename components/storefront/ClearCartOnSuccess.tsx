@@ -3,20 +3,42 @@
 import { useEffect } from "react";
 import { takeCheckoutLines, useCart } from "./useCart";
 
-// After a card payment, removes the pieces that were paid for from the cart.
+// After a card payment, takes what was paid for out of the cart.
 //
-// Only those pieces: checkout remembers exactly which cart lines it sent to
-// Stripe (rememberCheckoutLines), and those are the only ones taken out
-// here. Anything added since, in another tab say, stays put. If nothing was
-// remembered — a different browser, or someone opening this page by hand —
-// the cart is left alone. Renders nothing.
-export function ClearCartOnSuccess() {
+// Exactly what was paid for: checkout remembers each cart line it sent to
+// Stripe and the quantity on it (rememberCheckoutLines), and only that
+// quantity comes off. If one more of the same piece was added in another
+// tab meanwhile, it stays in the cart.
+//
+// If nothing was remembered — the payment started before this existed, or
+// in a different browser — the cart is left alone, unless the page has
+// confirmed the order is paid (clearAllIfNothingRemembered). Then the whole
+// cart is cleared, as it was before, so the customer can't pay twice.
+// Renders nothing.
+export function ClearCartOnSuccess({
+  clearAllIfNothingRemembered = false,
+}: {
+  clearAllIfNothingRemembered?: boolean;
+}) {
   const { setCart } = useCart();
 
   useEffect(() => {
     const paid = takeCheckoutLines();
-    if (paid.length === 0) return;
-    setCart((prev) => prev.filter((line) => !paid.includes(line.lineId)));
+
+    if (paid.length === 0) {
+      if (clearAllIfNothingRemembered) setCart([]);
+      return;
+    }
+
+    const paidQty = new Map(paid.map((p) => [p.lineId, p.qty]));
+    setCart((prev) =>
+      prev
+        .map((line) => {
+          const q = paidQty.get(line.lineId);
+          return q === undefined ? line : { ...line, qty: line.qty - q };
+        })
+        .filter((line) => line.qty > 0)
+    );
     // Once, on arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

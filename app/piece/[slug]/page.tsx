@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getProducts, getSiteSettings } from "@/lib/data";
 import { findProductBySlug } from "@/lib/product-url";
+import { shopOpenGraph } from "@/lib/share-meta";
 import { SiteChrome } from "@/components/storefront/SiteChrome";
 import { ProductPage } from "@/components/storefront/ProductPage";
 
@@ -27,14 +28,15 @@ export async function generateMetadata(props: PageProps<"/piece/[slug]">): Promi
     title: `${product.name} · ${settings.brand}`,
     description: product.description?.slice(0, 155) || `${product.name}, handmade to order.`,
     // A page's openGraph replaces the layout's rather than merging with
-    // it, so the shared fields are repeated here.
+    // it, so the shared fields come from shopOpenGraph. The piece's own
+    // photo replaces the shop picture when it has one; a piece with no
+    // photo yet keeps the shop picture rather than sharing with none.
     openGraph: {
-      type: "website",
-      siteName: settings.brand,
+      ...shopOpenGraph(settings),
       url: `/piece/${slug}`,
       title: product.name,
       description: product.description?.slice(0, 155) || undefined,
-      images: cover ? [cover] : undefined,
+      ...(cover ? { images: [{ url: cover, alt: product.name }] } : {}),
     },
   };
 }

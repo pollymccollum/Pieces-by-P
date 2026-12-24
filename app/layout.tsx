@@ -11,6 +11,7 @@ import {
 } from "next/font/google";
 import "./globals.css";
 import { getSiteSettings } from "@/lib/data";
+import { shopOpenGraph } from "@/lib/share-meta";
 
 const fraunces = Fraunces({
   subsets: ["latin"],
@@ -86,17 +87,14 @@ export async function generateMetadata(): Promise<Metadata> {
   // Without them, previews use each page's own title and description, and
   // Next builds the twitter tags from each page's openGraph — so a piece's
   // page, which sets its own, previews as that piece everywhere.
-  const shareImage = settings.heroImageUrl || settings.logoUrl;
-
+  //
+  // Pages that set their own openGraph (home, About, Contact, a piece) use
+  // the same shared fields via shopOpenGraph and add their own address.
   return {
     ...siteBase(),
     title,
     description,
-    openGraph: {
-      type: "website",
-      siteName: settings.brand,
-      ...(shareImage ? { images: [{ url: shareImage, alt: settings.brand }] } : {}),
-    },
+    openGraph: shopOpenGraph(settings),
   };
 }
 

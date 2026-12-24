@@ -3,8 +3,11 @@ import { getSiteSettings } from "@/lib/data";
 import { Badge } from "@/components/storefront/visuals";
 import { ClearCartOnSuccess } from "@/components/storefront/ClearCartOnSuccess";
 import { getStripe } from "@/lib/stripe";
+import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 
-export const metadata = { title: "Order confirmed | Pieces by P" };
+// Neutral on purpose: the page itself says whether payment has arrived,
+// and the tab title shouldn't claim more than the page does.
+export const metadata = { title: "Thank you | Pieces by P" };
 
 // Where Stripe sends the customer after checkout.
 //
@@ -18,9 +21,33 @@ export const metadata = { title: "Order confirmed | Pieces by P" };
 // Nothing here records or changes anything; the webhook does that.
 type PaymentState = "paid" | "processing" | "unknown";
 
+// For a link with no Stripe session in it — a checkout started before the
+// session was added to the return address — the order's own record is
+// the next best witness. The webhook has usually recorded the payment by
+// now: Stripe waits for it before sending the customer back.
+async function stateFromOrder(orderNumber: string | null): Promise<PaymentState> {
+  if (!orderNumber || !/^PBP-[A-Z0-9]{5}$/.test(orderNumber) || !isServiceRoleConfigured()) {
+    return "unknown";
+  }
+  try {
+    const { data } = await getSupabaseServiceClient()
+      .from("orders")
+      .select("payment_method, payment_status, checkout_state")
+      .eq("order_number", orderNumber)
+      .maybeSingle();
+    if (!data || data.payment_method !== "card") return "unknown";
+    if (data.payment_status === "paid") return "paid";
+    if (data.checkout_state === "processing") return "processing";
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 async function paymentState(sessionId: string | null, orderNumber: string | null): Promise<PaymentState> {
+  if (!sessionId) return stateFromOrder(orderNumber);
   const stripe = getStripe();
-  if (!stripe || !sessionId || !sessionId.startsWith("cs_")) return "unknown";
+  if (!stripe || !sessionId.startsWith("cs_")) return "unknown";
   try {
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     // The session must belong to the order named in the address, or the
@@ -45,7 +72,9 @@ export default async function OrderSuccessPage({
 
   return (
     <div className="pp-root">
-      <ClearCartOnSuccess />
+      {/* Takes the paid-for pieces out of the cart. Once payment is
+          confirmed it may also clear a cart it has no record for. */}
+      <ClearCartOnSuccess clearAllIfNothingRemembered={state === "paid"} />
       <div className="pp-announce">
         {state === "paid" ? "Payment received" : state === "processing" ? "Payment processing" : "Thank you"}
       </div>

@@ -6,17 +6,21 @@ import { getSiteSettings } from "@/lib/data";
 //
 // An icon is a small square and the collage is a wide strip, so this shows
 // a centred square slice of it, scaled to fill. It follows whatever collage
-// Polly uploads. With no usable collage, it tries her logo, then falls back
-// to a plain sage "P".
+// Polly uploads. If the collage can't be used it tries her logo, and if
+// neither works it draws a plain sage "P".
 //
-// Built to never fail: the photo is downloaded and checked here first
-// (reachable, a PNG or JPEG the image renderer can actually draw, not
-// absurdly large), and the drawing itself is finished before anything is
-// sent — so a missing file, an unusual format, or a Supabase hiccup gives
-// the "P" icon instead of a broken one.
+// Built to never fail:
+//   - Each photo is downloaded and checked first (reachable, a PNG or JPEG,
+//     not absurdly large) and then actually drawn, one candidate at a time,
+//     so a photo that downloads but won't draw still falls through to the
+//     next one.
+//   - The whole photo attempt shares one short deadline, so a slow or
+//     hanging Supabase can only delay the icon by a few seconds before the
+//     letter is drawn — never long enough to time the request out.
 
 const DRAWABLE = ["image/png", "image/jpeg"];
 const MAX_BYTES = 12 * 1024 * 1024;
+const PHOTO_DEADLINE_MS = 4000;
 
 // Browsers and the CDN may keep an icon for an hour, so a new collage shows
 // up within the hour without every page view redrawing it.
@@ -29,10 +33,11 @@ function looksDrawable(buf: Buffer, type: string): boolean {
   return false;
 }
 
-async function loadAsDataUrl(url: string | null): Promise<string | null> {
-  if (!url) return null;
+async function loadAsDataUrl(url: string | null, deadline: number): Promise<string | null> {
+  const remaining = deadline - Date.now();
+  if (!url || remaining <= 0) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(8000), cache: "no-store" });
+    const res = await fetch(url, { signal: AbortSignal.timeout(remaining), cache: "no-store" });
     if (!res.ok) return null;
     const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (!DRAWABLE.includes(type)) return null;
@@ -87,14 +92,33 @@ async function draw(element: React.ReactElement, px: number): Promise<ArrayBuffe
   return new ImageResponse(element, { width: px, height: px }).arrayBuffer();
 }
 
-export async function renderSiteIcon(px: number): Promise<Response> {
-  let png: ArrayBuffer | null = null;
+// Tries the collage, then the logo, each one downloaded AND drawn before
+// moving on. Returns null if neither works.
+async function drawPhotoIcon(px: number, deadline: number): Promise<ArrayBuffer | null> {
+  const settings = await getSiteSettings();
+  for (const url of [settings.heroImageUrl, settings.logoUrl]) {
+    const src = await loadAsDataUrl(url, deadline);
+    if (!src) continue;
+    try {
+      return await draw(photoIcon(src, px), px);
+    } catch (err) {
+      console.error("[icon] a photo downloaded but wouldn't draw, trying the next:", err);
+    }
+  }
+  return null;
+}
 
+export async function renderSiteIcon(px: number): Promise<Response> {
+  const deadline = Date.now() + PHOTO_DEADLINE_MS;
+
+  // The photo attempt races a timer, so a hang anywhere in it — the settings
+  // read included — still leaves time to draw the letter.
+  let png: ArrayBuffer | null = null;
   try {
-    const settings = await getSiteSettings();
-    const src =
-      (await loadAsDataUrl(settings.heroImageUrl)) ?? (await loadAsDataUrl(settings.logoUrl));
-    if (src) png = await draw(photoIcon(src, px), px);
+    png = await Promise.race([
+      drawPhotoIcon(px, deadline),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), PHOTO_DEADLINE_MS + 500)),
+    ]);
   } catch (err) {
     console.error("[icon] couldn't draw the photo icon, using the letter instead:", err);
   }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { getSiteSettings } from "@/lib/data";
+import { shopOpenGraph } from "@/lib/share-meta";
 import { SiteChrome } from "@/components/storefront/SiteChrome";
 import { AboutPage } from "@/components/storefront/AboutPage";
 
@@ -13,6 +14,7 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: `About · ${settings.brand}`,
     description: settings.about.body.slice(0, 155),
+    openGraph: { ...shopOpenGraph(settings), url: "/about" },
   };
 }
 

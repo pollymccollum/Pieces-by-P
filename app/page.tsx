@@ -1,6 +1,8 @@
 import { isSupabaseConfigured } from "@/lib/supabase/server";
 import { getProducts, getSiteSettings } from "@/lib/data";
+import type { Metadata } from "next";
 import { Storefront } from "@/components/storefront/Storefront";
+import { shopOpenGraph } from "@/lib/share-meta";
 
 // Always render fresh from the database.
 //
@@ -13,6 +15,15 @@ import { Storefront } from "@/components/storefront/Storefront";
 //
 // Cost is one Supabase read per page view, which is nothing at this scale.
 export const dynamic = "force-dynamic";
+
+// The shop's own address in its share preview, so a link shared with
+// tracking bits on the end still counts as the one home page. Set here,
+// not in the layout, where every page would inherit it.
+export async function generateMetadata(): Promise<Metadata> {
+  if (!isSupabaseConfigured()) return {};
+  const settings = await getSiteSettings();
+  return { openGraph: { ...shopOpenGraph(settings), url: "/" } };
+}
 
 export default async function Home() {
   if (!isSupabaseConfigured()) {

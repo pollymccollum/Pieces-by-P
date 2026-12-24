@@ -96,7 +96,7 @@ export function CheckoutView({
         // as pending; their webhook marks it paid. Remember which cart lines
         // are being paid for, so the success page removes just those.
         if (res.ok) {
-          rememberCheckoutLines(lines.map((l) => l.lineId));
+          rememberCheckoutLines(lines.map((l) => ({ lineId: l.lineId, qty: l.qty })));
           window.location.href = res.url;
         }
         else setError(res.error);
