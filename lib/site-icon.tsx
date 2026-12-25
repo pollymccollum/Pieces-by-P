@@ -9,22 +9,53 @@ import { getSiteSettings } from "@/lib/data";
 // Polly uploads. If the collage can't be used it tries her logo, and if
 // neither works it draws a plain sage "P".
 //
-// Built to never fail:
-//   - Each photo is downloaded and checked first (reachable, a PNG or JPEG,
-//     not absurdly large) and then actually drawn, one candidate at a time,
-//     so a photo that downloads but won't draw still falls through to the
-//     next one.
-//   - The whole photo attempt shares one short deadline, so a slow or
-//     hanging Supabase can only delay the icon by a few seconds before the
-//     letter is drawn — never long enough to time the request out.
+// The rules:
+//   - It always answers. The whole photo attempt runs against one stopwatch
+//     (PHOTO_DEADLINE_MS); when time is up the downloads are cancelled and
+//     the letter is drawn instead.
+//   - Each photo is checked (reachable, a PNG or JPEG, sensible size) and
+//     actually drawn before it counts, collage first, then logo — so a photo
+//     that downloads but won't draw falls through to the next one.
+//   - Nothing is left running: the stopwatch is cleared when the attempt
+//     finishes, and anything still in flight after the deadline is cancelled
+//     or ignored without logging.
+//   - The real icon is cached for an hour. The letter is cached for only a
+//     minute, so a one-off slow moment can't hide her collage for long.
 
 const DRAWABLE = ["image/png", "image/jpeg"];
 const MAX_BYTES = 12 * 1024 * 1024;
 const PHOTO_DEADLINE_MS = 4000;
 
-// Browsers and the CDN may keep an icon for an hour, so a new collage shows
-// up within the hour without every page view redrawing it.
-const CACHE = "public, max-age=3600, s-maxage=3600";
+const CACHE_PHOTO = "public, max-age=3600, s-maxage=3600";
+const CACHE_LETTER = "public, max-age=60, s-maxage=60";
+
+// Settles with the promise, or rejects as soon as the signal fires —
+// whichever comes first. A promise that loses is left to finish on its own
+// with its outcome ignored (that's what the empty handlers are for), so it
+// can't produce an unhandled rejection or a late log line.
+function beforeDeadline<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.then(
+      () => {},
+      () => {}
+    );
+    return Promise.reject(new Error("deadline"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("deadline"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
 
 function looksDrawable(buf: Buffer, type: string): boolean {
   // Trust the file's own first bytes, not just the label it was stored with.
@@ -33,11 +64,10 @@ function looksDrawable(buf: Buffer, type: string): boolean {
   return false;
 }
 
-async function loadAsDataUrl(url: string | null, deadline: number): Promise<string | null> {
-  const remaining = deadline - Date.now();
-  if (!url || remaining <= 0) return null;
+async function loadAsDataUrl(url: string | null, signal: AbortSignal): Promise<string | null> {
+  if (!url || signal.aborted) return null;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(remaining), cache: "no-store" });
+    const res = await fetch(url, { signal, cache: "no-store" });
     if (!res.ok) return null;
     const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (!DRAWABLE.includes(type)) return null;
@@ -47,7 +77,7 @@ async function loadAsDataUrl(url: string | null, deadline: number): Promise<stri
     if (buf.length === 0 || buf.length > MAX_BYTES || !looksDrawable(buf, type)) return null;
     return `data:${type};base64,${buf.toString("base64")}`;
   } catch {
-    return null;
+    return null; // includes being cancelled at the deadline
   }
 }
 
@@ -86,22 +116,23 @@ function letterIcon(px: number) {
   );
 }
 
-// Draws to a finished PNG, so any drawing error is caught here rather than
+// Draws to a finished PNG, so a drawing error surfaces here rather than
 // halfway through sending the response.
-async function draw(element: React.ReactElement, px: number): Promise<ArrayBuffer> {
+function draw(element: React.ReactElement, px: number): Promise<ArrayBuffer> {
   return new ImageResponse(element, { width: px, height: px }).arrayBuffer();
 }
 
-// Tries the collage, then the logo, each one downloaded AND drawn before
-// moving on. Returns null if neither works.
-async function drawPhotoIcon(px: number, deadline: number): Promise<ArrayBuffer | null> {
-  const settings = await getSiteSettings();
+// Collage, then logo: each downloaded and drawn before it counts. Returns
+// null if neither works or the deadline passes first.
+async function drawPhotoIcon(px: number, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  const settings = await beforeDeadline(getSiteSettings(), signal);
   for (const url of [settings.heroImageUrl, settings.logoUrl]) {
-    const src = await loadAsDataUrl(url, deadline);
+    const src = await loadAsDataUrl(url, signal);
     if (!src) continue;
     try {
-      return await draw(photoIcon(src, px), px);
+      return await beforeDeadline(draw(photoIcon(src, px), px), signal);
     } catch (err) {
+      if (signal.aborted) return null;
       console.error("[icon] a photo downloaded but wouldn't draw, trying the next:", err);
     }
   }
@@ -109,23 +140,24 @@ async function drawPhotoIcon(px: number, deadline: number): Promise<ArrayBuffer 
 }
 
 export async function renderSiteIcon(px: number): Promise<Response> {
-  const deadline = Date.now() + PHOTO_DEADLINE_MS;
+  const stopwatch = new AbortController();
+  const timer = setTimeout(() => stopwatch.abort(), PHOTO_DEADLINE_MS);
 
-  // The photo attempt races a timer, so a hang anywhere in it — the settings
-  // read included — still leaves time to draw the letter.
   let png: ArrayBuffer | null = null;
   try {
-    png = await Promise.race([
-      drawPhotoIcon(px, deadline),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), PHOTO_DEADLINE_MS + 500)),
-    ]);
+    png = await drawPhotoIcon(px, stopwatch.signal);
   } catch (err) {
-    console.error("[icon] couldn't draw the photo icon, using the letter instead:", err);
+    if (!stopwatch.signal.aborted) {
+      console.error("[icon] couldn't draw the photo icon, using the letter instead:", err);
+    }
+  } finally {
+    clearTimeout(timer);
   }
 
-  if (!png) png = await draw(letterIcon(px), px);
+  if (png) {
+    return new Response(png, { headers: { "Content-Type": "image/png", "Cache-Control": CACHE_PHOTO } });
+  }
 
-  return new Response(png, {
-    headers: { "Content-Type": "image/png", "Cache-Control": CACHE },
-  });
+  const letter = await draw(letterIcon(px), px);
+  return new Response(letter, { headers: { "Content-Type": "image/png", "Cache-Control": CACHE_LETTER } });
 }

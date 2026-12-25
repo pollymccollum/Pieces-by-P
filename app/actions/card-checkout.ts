@@ -16,7 +16,7 @@ import {
 import { isRateLimited, RATE_LIMIT_MESSAGE } from "@/lib/rate-limit";
 
 export type CardCheckoutResult =
-  | { ok: true; url: string }
+  | { ok: true; url: string; orderNumber: string }
   | { ok: false; error: string };
 
 // Starts a card payment.
@@ -206,7 +206,9 @@ export async function startCardCheckout(
       .eq("id", orderId);
     if (linkErr) console.error("[stripe] couldn't record session on order:", orderId, linkErr.message);
 
-    return { ok: true, url: session.url };
+    // The order number goes back to the browser so checkout can remember
+    // which pieces belong to this order (see rememberCheckout).
+    return { ok: true, url: session.url, orderNumber };
   } catch (err) {
     // Stripe refused the session. Hand the stock back so the pieces stay
     // sellable, and remove the order: no payment page exists for it, so

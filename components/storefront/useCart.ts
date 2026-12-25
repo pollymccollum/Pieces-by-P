@@ -79,8 +79,19 @@ function subscribe(cb: () => void): () => void {
   // 'storage' only fires in OTHER tabs, so writes in this one notify directly.
   // Someone with the shop open twice shouldn't be able to check out a cart
   // they emptied in the other window.
+  // Checkout records and "handled" notes count too: if another tab handles an
+  // order, this tab's thank-you page must stop asking about it at once,
+  // rather than offering a stale "Empty my cart" button. A null key means
+  // storage was cleared wholesale.
   const onStorage = (e: StorageEvent) => {
-    if (e.key === KEY) cb();
+    if (
+      e.key === null ||
+      e.key === KEY ||
+      e.key.startsWith(CHECKOUT_PREFIX) ||
+      e.key.startsWith(DONE_PREFIX)
+    ) {
+      cb();
+    }
   };
   window.addEventListener("storage", onStorage);
   return () => {
@@ -89,54 +100,184 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-// Which cart lines were sent to Stripe, and how many of each, so the
-// success page can take off exactly what was paid for. A line's quantity
-// can grow after checkout starts (adding the same piece again tops up the
-// existing line), so the quantity matters, not just the line. Kept for a
-// day at most: a payment page lasts 30 minutes, so anything older is a
-// checkout that never finished.
-const CHECKOUT_KEY = "pp-checkout-lines-v1";
+// What each card checkout contained, so the thank-you page can take off
+// exactly what was paid for and nothing else.
+//
+// One record per order, stored under the order's own number. So two
+// checkouts started in two tabs never overwrite each other, and the
+// thank-you page for order X can only ever act on order X's record.
+// Quantities are kept, not just lines: adding the same piece again tops up
+// the existing line, so the line can hold more than was paid for.
+//
+// Records are removed once used, and any older than a day are swept away
+// whenever a new one is written (a payment page lasts 30 minutes).
+const CHECKOUT_PREFIX = "pp-checkout-v2:";
 const CHECKOUT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Records from the previous design, which weren't tied to an order and so
+// can't be trusted to match one. Removed on sight.
+const RETIRED_KEYS = ["pp-checkout-lines-v1"];
+// A small note that this browser has finished with an order's thank-you page
+// (pieces removed, or the customer answered the "empty your cart?" question),
+// so reloading or revisiting it never asks or acts again. Kept for a month:
+// they are tiny, and an old link is never asked about anyway (the thank-you
+// page only asks about recent orders), so a month is ample.
+const DONE_PREFIX = "pp-checkout-done-v2:";
+const DONE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type PaidLine = { lineId: string; qty: number };
 
-export function rememberCheckoutLines(lines: PaidLine[]): void {
-  try {
-    window.localStorage.setItem(CHECKOUT_KEY, JSON.stringify({ lines, at: Date.now() }));
-  } catch {
-    // Storage unavailable: the success page simply won't touch the cart.
+function sweepCheckouts(storage: Storage): void {
+  for (const key of RETIRED_KEYS) storage.removeItem(key);
+  const now = Date.now();
+  for (let i = storage.length - 1; i >= 0; i--) {
+    const key = storage.key(i);
+    const maxAge = key?.startsWith(CHECKOUT_PREFIX)
+      ? CHECKOUT_MAX_AGE_MS
+      : key?.startsWith(DONE_PREFIX)
+        ? DONE_MAX_AGE_MS
+        : null;
+    if (!key || maxAge === null) continue;
+    try {
+      const at = (JSON.parse(storage.getItem(key) ?? "null") as { at?: unknown } | null)?.at;
+      if (typeof at !== "number" || now - at > maxAge) storage.removeItem(key);
+    } catch {
+      storage.removeItem(key);
+    }
   }
 }
 
-// Reads the remembered lines and forgets them, so they're used once.
-export function takeCheckoutLines(): PaidLine[] {
+export function rememberCheckout(orderNumber: string, lines: PaidLine[]): void {
   try {
-    const raw = window.localStorage.getItem(CHECKOUT_KEY);
-    window.localStorage.removeItem(CHECKOUT_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as { lines?: unknown; lineIds?: unknown; at?: unknown };
-    if (typeof parsed.at !== "number" || Date.now() - parsed.at > CHECKOUT_MAX_AGE_MS) return [];
-
-    if (Array.isArray(parsed.lines)) {
-      return parsed.lines.filter(
-        (l): l is PaidLine =>
-          !!l &&
-          typeof (l as PaidLine).lineId === "string" &&
-          Number.isFinite((l as PaidLine).qty) &&
-          (l as PaidLine).qty > 0
-      );
-    }
-    // Written by the previous version, which kept line ids only. Treat
-    // those as the whole line, which is what that version would have done.
-    if (Array.isArray(parsed.lineIds)) {
-      return parsed.lineIds
-        .filter((id): id is string => typeof id === "string")
-        .map((lineId) => ({ lineId, qty: Number.MAX_SAFE_INTEGER }));
-    }
-    return [];
+    const storage = window.localStorage;
+    sweepCheckouts(storage);
+    storage.setItem(CHECKOUT_PREFIX + orderNumber, JSON.stringify({ lines, at: Date.now() }));
   } catch {
-    return [];
+    // Storage unavailable: the thank-you page simply won't touch the cart.
   }
+}
+
+// The record for this order, or null if there isn't a usable one. Reading
+// doesn't remove it; forgetCheckout does, once it has been applied.
+export function readCheckout(orderNumber: string): PaidLine[] | null {
+  try {
+    const raw = window.localStorage.getItem(CHECKOUT_PREFIX + orderNumber);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { lines?: unknown; at?: unknown };
+    if (typeof parsed.at !== "number" || Date.now() - parsed.at > CHECKOUT_MAX_AGE_MS) return null;
+    if (!Array.isArray(parsed.lines)) return null;
+    const lines = parsed.lines.filter(
+      (l): l is PaidLine =>
+        !!l &&
+        typeof (l as PaidLine).lineId === "string" &&
+        Number.isInteger((l as PaidLine).qty) &&
+        (l as PaidLine).qty > 0
+    );
+    return lines.length > 0 ? lines : null;
+  } catch {
+    return null;
+  }
+}
+
+// Takes the paid quantities off the cart: a line paid in full disappears,
+// a line topped up since keeps the extra, lines not in the order are left.
+export function removePaid(cart: CartItem[], paid: PaidLine[]): CartItem[] {
+  const paidQty = new Map(paid.map((p) => [p.lineId, p.qty]));
+  return cart
+    .map((line) => {
+      const q = paidQty.get(line.lineId);
+      return q === undefined ? line : { ...line, qty: line.qty - q };
+    })
+    .filter((line) => line.qty > 0);
+}
+
+// Returns whether the note was actually saved. Anything about to change the
+// cart must check: without the note, a later visit couldn't tell the order
+// was already handled.
+export function markCheckoutDone(orderNumber: string): boolean {
+  let saved = false;
+  try {
+    window.localStorage.setItem(DONE_PREFIX + orderNumber, JSON.stringify({ at: Date.now() }));
+    saved = window.localStorage.getItem(DONE_PREFIX + orderNumber) !== null;
+  } catch {
+    saved = false;
+  }
+  listeners.forEach((l) => l());
+  return saved;
+}
+
+export function isCheckoutDone(orderNumber: string): boolean {
+  try {
+    return window.localStorage.getItem(DONE_PREFIX + orderNumber) !== null;
+  } catch {
+    return false;
+  }
+}
+
+// Runs `fn` while holding a lock on this order that every tab of the shop
+// shares (the browser's Web Locks API). So when the thank-you page is open
+// twice — the Stripe redirect plus a reload, or a duplicate tab — only one
+// tab at a time can check the "handled" note and change the cart, and the
+// other then sees the note and does nothing. localStorage alone can't do
+// this: it has no "write only if still missing".
+//
+// `fn` must re-read everything it relies on (the note, the record, the cart)
+// inside the lock, because another tab may have acted while this one waited.
+//
+// Browsers without Web Locks (very old ones) run `fn` straight away, which
+// is how this behaved before; the re-checks in `fn` still catch most cases.
+const LOCK_PREFIX = "pp-checkout-lock:";
+
+export function withCheckoutLock(orderNumber: string, fn: () => void): void {
+  let ran = false;
+  const run = () => {
+    if (ran) return;
+    ran = true;
+    fn();
+  };
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks || typeof locks.request !== "function") {
+    run();
+    return;
+  }
+  try {
+    locks.request(LOCK_PREFIX + orderNumber, run).catch(() => {
+      // The lock was refused (some privacy modes do this). Fall back to the
+      // unlocked behaviour, but never run twice.
+      run();
+    });
+  } catch {
+    run();
+  }
+}
+
+// Where this browser stands with an order's thank-you page:
+//   record — it holds what the order contained, not yet applied
+//   done   — already handled here (applied, or the customer answered)
+//   none   — no record and not handled: checked out somewhere else
+// "server" during the first render, which must match the server's (nothing).
+export type CheckoutStatus = "record" | "done" | "none" | "server";
+
+export function useCheckoutStatus(orderNumber: string | null): CheckoutStatus {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!orderNumber) return "none";
+      // A handled note always wins: once an order is handled, nothing about
+      // it — a leftover record included — can act or ask again.
+      if (isCheckoutDone(orderNumber)) return "done";
+      return readCheckout(orderNumber) ? "record" : "none";
+    },
+    () => "server"
+  );
+}
+
+export function forgetCheckout(orderNumber: string): void {
+  try {
+    window.localStorage.removeItem(CHECKOUT_PREFIX + orderNumber);
+  } catch {
+    // Nothing to do: it will be swept after a day.
+  }
+  listeners.forEach((l) => l());
 }
 
 function write(value: CartItem[]) {

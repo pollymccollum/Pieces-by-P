@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { unknownPlaceholders } from "@/lib/email-placeholders";
 import { getSupabaseAuthClient } from "@/lib/supabase/admin-client";
@@ -185,7 +186,11 @@ function mergeEmails(row: unknown): SiteSettingsData["emails"] {
   };
 }
 
-export async function getSiteSettings(): Promise<SiteSettingsData> {
+// Wrapped in React's cache so one request reads the settings once, however
+// many places ask: the layout's metadata, the page's metadata and the page
+// itself all share the same read. Each new request reads afresh, so an
+// edit in the admin shows on the next page view as before.
+export const getSiteSettings = cache(async function getSiteSettings(): Promise<SiteSettingsData> {
   const supabase = getSupabaseServerClient();
   const { data, error } = await supabase
     .from("site_settings")
@@ -215,7 +220,7 @@ export async function getSiteSettings(): Promise<SiteSettingsData> {
     // rather than dropped — she may already have written them.
     emails: mergeEmails(row.emails),
   };
-}
+});
 
 const PRODUCT_COLUMNS =
   "id, name, category, price_cents, material, description, tag, charm, charm_text, colors, color_options, custom, stock, active, sort_order, product_images(id, url, sort_order, focal_x, focal_y, zoom)";

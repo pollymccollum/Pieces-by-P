@@ -3,7 +3,6 @@ import { getSiteSettings } from "@/lib/data";
 import { Badge } from "@/components/storefront/visuals";
 import { ClearCartOnSuccess } from "@/components/storefront/ClearCartOnSuccess";
 import { getStripe } from "@/lib/stripe";
-import { getSupabaseServiceClient, isServiceRoleConfigured } from "@/lib/supabase/service";
 
 // Neutral on purpose: the page itself says whether payment has arrived,
 // and the tab title shouldn't claim more than the page does.
@@ -21,44 +20,38 @@ export const metadata = { title: "Thank you | Pieces by P" };
 // Nothing here records or changes anything; the webhook does that.
 type PaymentState = "paid" | "processing" | "unknown";
 
-// For a link with no Stripe session in it — a checkout started before the
-// session was added to the return address — the order's own record is
-// the next best witness. The webhook has usually recorded the payment by
-// now: Stripe waits for it before sending the customer back.
-async function stateFromOrder(orderNumber: string | null): Promise<PaymentState> {
-  if (!orderNumber || !/^PBP-[A-Z0-9]{5}$/.test(orderNumber) || !isServiceRoleConfigured()) {
-    return "unknown";
-  }
-  try {
-    const { data } = await getSupabaseServiceClient()
-      .from("orders")
-      .select("payment_method, payment_status, checkout_state")
-      .eq("order_number", orderNumber)
-      .maybeSingle();
-    if (!data || data.payment_method !== "card") return "unknown";
-    if (data.payment_status === "paid") return "paid";
-    if (data.checkout_state === "processing") return "processing";
-    return "unknown";
-  } catch {
-    return "unknown";
-  }
-}
+// Stripe is the only witness. The Stripe session id in the address is a
+// long random secret only the paying customer is sent; without it the page
+// says nothing about payment, and never looks anything up. So typing an
+// order number into the address reveals nothing about whether it exists.
+//
+// `recent` says whether the checkout began within the last day. Only a
+// recent order may ask "empty your cart?" — a thank-you link opened from
+// history or a bookmark weeks later must never offer to clear a cart the
+// customer has filled since.
+const RECENT_MS = 24 * 60 * 60 * 1000;
 
-async function paymentState(sessionId: string | null, orderNumber: string | null): Promise<PaymentState> {
-  if (!sessionId) return stateFromOrder(orderNumber);
+async function paymentState(
+  sessionId: string | null,
+  orderNumber: string | null
+): Promise<{ state: PaymentState; recent: boolean }> {
+  const unknown = { state: "unknown" as const, recent: false };
   const stripe = getStripe();
-  if (!stripe || !sessionId.startsWith("cs_")) return "unknown";
+  if (!stripe || !sessionId || !sessionId.startsWith("cs_")) return unknown;
   try {
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     // The session must belong to the order named in the address, or the
     // page can't vouch for anything.
-    if (!orderNumber || session.metadata?.order_number !== orderNumber) return "unknown";
-    if (session.payment_status === "paid" || session.payment_status === "no_payment_required") return "paid";
-    if (session.status === "complete") return "processing";
-    return "unknown";
+    if (!orderNumber || session.metadata?.order_number !== orderNumber) return unknown;
+    const recent = Date.now() - session.created * 1000 <= RECENT_MS;
+    if (session.payment_status === "paid" || session.payment_status === "no_payment_required") {
+      return { state: "paid", recent };
+    }
+    if (session.status === "complete") return { state: "processing", recent };
+    return unknown;
   } catch (err) {
     console.error("[success] couldn't check the Stripe session:", err);
-    return "unknown";
+    return unknown;
   }
 }
 export default async function OrderSuccessPage({
@@ -68,17 +61,27 @@ export default async function OrderSuccessPage({
   const params = await searchParams;
   const orderNumber = typeof params.order === "string" ? params.order : null;
   const sessionId = typeof params.session_id === "string" ? params.session_id : null;
-  const state = await paymentState(sessionId, orderNumber);
+  const { state, recent } = await paymentState(sessionId, orderNumber);
 
   return (
     <div className="pp-root">
-      {/* Takes the paid-for pieces out of the cart. Once payment is
-          confirmed it may also clear a cart it has no record for. */}
-      <ClearCartOnSuccess clearAllIfNothingRemembered={state === "paid"} />
       <div className="pp-announce">
         {state === "paid" ? "Payment received" : state === "processing" ? "Payment processing" : "Thank you"}
       </div>
       <div className="pp-confirm">
+        {/* Takes this order's pieces out of the cart only once Stripe says
+            the money has arrived, or asks, if this browser has no record of
+            the order. A bank payment still on its way does NOT count: it can
+            fail days later, and the customer would have lost their cart for
+            an order that was cancelled. For those the cart is left alone and
+            the customer is told not to order the pieces again.
+            See ClearCartOnSuccess for the rules. */}
+        <ClearCartOnSuccess
+          orderNumber={orderNumber}
+          confirmed={state === "paid"}
+          processing={state === "processing"}
+          recent={recent}
+        />
         <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
           <Badge s={52} />
         </div>
