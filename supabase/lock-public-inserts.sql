@@ -30,9 +30,9 @@ drop policy if exists "public send message"    on messages;
 drop policy if exists "owner insert orders" on orders;
 create policy "owner insert orders" on orders
   for insert to authenticated
-  with check (auth.role() = 'authenticated');
+  with check ((select private.is_owner()));
 
 drop policy if exists "owner insert items" on order_items;
 create policy "owner insert items" on order_items
   for insert to authenticated
-  with check (auth.role() = 'authenticated');
+  with check ((select private.is_owner()));

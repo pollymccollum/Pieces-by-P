@@ -34,9 +34,14 @@
 --   harden-stock-grants.sql — patches projects made before add-stock.sql revoked anon
 --   cleanup-test-data.sql — run by hand at launch, not at setup
 --   verify-rls.sql — a read-only check, run after this file
+--   set-owner.sql — run by hand once Polly's account exists; holds her email
+--   upgrade-live-project.sql — generated below, for a project that's already live
 --   setup-new-project.sql — this file
 --
--- After running this, run verify-rls.sql, then `npm run check:supabase`.
+-- After running this: add Polly's account (Authentication -> Users), run
+-- set-owner.sql with her email, then verify-rls.sql, then
+-- `npm run check:supabase`. Until set-owner.sql runs, nobody can change
+-- anything in the admin.
 -- ============================================================
 
 
@@ -176,32 +181,11 @@ insert into site_settings (id, data) values (1, jsonb_build_object(
 )) on conflict (id) do nothing;
 
 -- ============================================================
--- OPTIONAL: Supabase Row Level Security
--- Only for the Supabase path. It makes storefront data public to
--- read, lets anyone place an order, and locks all edits and order
--- viewing to the logged-in owner. On the Neon path your API layer
--- enforces the same rules, so skip this block there.
--- Since Polly is the only account that ever logs in, 'authenticated'
--- effectively means "the owner".
+-- Row Level Security lives in rls.sql, which must run next.
+-- An older commented-out copy used to sit here; it was removed
+-- because it let anyone insert orders and trusted any signed-in
+-- account as the owner. Don't recreate it. Use rls.sql.
 -- ============================================================
--- alter table site_settings  enable row level security;
--- alter table products       enable row level security;
--- alter table product_images enable row level security;
--- alter table orders         enable row level security;
--- alter table order_items    enable row level security;
---
--- create policy "public read settings"      on site_settings  for select using (true);
--- create policy "public read products"      on products       for select using (active = true);
--- create policy "public read images"        on product_images for select using (true);
--- create policy "public place order"        on orders         for insert with check (true);
--- create policy "public add order items"    on order_items    for insert with check (true);
---
--- create policy "owner all settings"  on site_settings  for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
--- create policy "owner all products"  on products       for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
--- create policy "owner all images"    on product_images for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
--- create policy "owner read orders"   on orders         for select using (auth.role() = 'authenticated');
--- create policy "owner update orders" on orders         for update using (auth.role() = 'authenticated');
--- create policy "owner read items"    on order_items    for select using (auth.role() = 'authenticated');
 
 
 -- ==========================================================
@@ -211,18 +195,75 @@ insert into site_settings (id, data) values (1, jsonb_build_object(
 -- ============================================================
 -- PIECES BY P  |  Row Level Security
 -- Run this AFTER schema.sql, on every Supabase project (dev and,
--- at launch, Polly's real one).
+-- at launch, Polly's real one). Safe to re-run.
 --
 -- What it enforces:
 --   * anyone can read site content and ACTIVE products/photos
---   * anyone can place an order (insert only)
---   * only the logged-in owner can edit anything or read orders
+--   * nobody but the server (service-role key) and the owner can
+--     create orders; the public can't write any table at all
+--   * only the owner can edit anything or read orders
 --
--- Polly is the only account that ever logs in, so 'authenticated'
--- effectively means "the owner". This is the same block that ships
--- commented-out at the bottom of schema.sql, pulled into its own
--- runnable file.
+-- WHO "THE OWNER" IS
+-- Not "anyone signed in". Supabase lets strangers create accounts
+-- unless sign-ups are switched off, and a policy that only checks
+-- auth.role() = 'authenticated' would hand any such account every
+-- order, every message, and the prices. So every owner policy calls
+-- private.is_owner(), which is true only when the signed-in email is
+-- the one stored in private.owner. Set that with set-owner.sql once
+-- Polly's account exists. Until it is set, nobody is the owner and
+-- the admin can't change anything (it fails closed).
+--
+-- Other files (storage.sql, add-messages.sql, add-order-delete.sql,
+-- lock-public-inserts.sql, add-stock.sql) use the same function, so
+-- this file must run before them.
 -- ============================================================
+
+-- ---- refuse to lock out an existing owner ----
+-- On a project that already has accounts, switching to is_owner()
+-- before the owner's email is stored would leave Polly unable to see
+-- her orders. Stop here instead, before anything changes. A brand new
+-- project has no accounts yet, so setup carries on.
+create schema if not exists private;
+create table if not exists private.owner (
+  only_one boolean primary key default true check (only_one),  -- one row, ever
+  email    text not null check (email = lower(btrim(email)) and email like '%_@_%')
+);
+
+do $$
+begin
+  if exists (select 1 from auth.users) and not exists (select 1 from private.owner) then
+    raise exception using
+      message = 'No owner email is stored yet, so this would lock Polly out of the admin.',
+      hint    = 'Run supabase/set-owner.sql with her login email first, then run this again.';
+  end if;
+end;
+$$;
+
+-- ---- the owner check ----
+-- In the "private" schema, which the Data API doesn't expose, so the
+-- owner table can't be read or written from a browser and the
+-- function can't be called as an RPC. SECURITY DEFINER lets it read
+-- private.owner without granting anyone access to the table itself.
+revoke all on schema private from public;
+grant usage on schema private to anon, authenticated, service_role;
+revoke all on all tables in schema private from public, anon, authenticated;
+
+create or replace function private.is_owner()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+      from private.owner o
+     where o.email = lower(btrim(coalesce(auth.jwt() ->> 'email', '')))
+  );
+$$;
+
+revoke all on function private.is_owner() from public;
+grant execute on function private.is_owner() to anon, authenticated, service_role;
 
 alter table site_settings  enable row level security;
 alter table products       enable row level security;
@@ -231,24 +272,59 @@ alter table orders         enable row level security;
 alter table order_items    enable row level security;
 
 -- ---- public (anon key, used by the storefront) ----
-create policy "public read settings"   on site_settings  for select using (true);
-create policy "public read products"   on products       for select using (active = true);
-create policy "public read images"     on product_images for select using (true);
+drop policy if exists "public read settings" on site_settings;
+create policy "public read settings" on site_settings  for select using (true);
+drop policy if exists "public read products" on products;
+create policy "public read products" on products       for select using (active = true);
+drop policy if exists "public read images" on product_images;
+create policy "public read images"   on product_images for select using (true);
+
 -- No public INSERT on orders or order_items. Checkout saves them on the
 -- server with the service-role key, which ignores RLS. Earlier versions of
--- this file created open insert policies here; the drops below remove them
--- if they exist, so re-running this file can never reopen the write path
--- that lock-public-inserts.sql closed.
+-- this file created open insert policies here; the drops remove them if
+-- they exist, so re-running this file can never reopen that write path.
 drop policy if exists "public place order"     on orders;
 drop policy if exists "public add order items" on order_items;
 
--- ---- owner (logged in via Supabase Auth at /admin) ----
-create policy "owner all settings"  on site_settings  for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
-create policy "owner all products"  on products       for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
-create policy "owner all images"    on product_images for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
-create policy "owner read orders"   on orders         for select using (auth.role() = 'authenticated');
-create policy "owner update orders" on orders         for update using (auth.role() = 'authenticated');
-create policy "owner read items"    on order_items    for select using (auth.role() = 'authenticated');
+-- ---- owner (signed in at /admin, and private.is_owner() agrees) ----
+-- "to authenticated" keeps the storefront's anonymous requests from ever
+-- evaluating these. "(select ...)" lets Postgres check once per query
+-- rather than once per row.
+drop policy if exists "owner all settings" on site_settings;
+create policy "owner all settings" on site_settings for all to authenticated
+  using ((select private.is_owner())) with check ((select private.is_owner()));
+
+drop policy if exists "owner all products" on products;
+create policy "owner all products" on products for all to authenticated
+  using ((select private.is_owner())) with check ((select private.is_owner()));
+
+drop policy if exists "owner all images" on product_images;
+create policy "owner all images" on product_images for all to authenticated
+  using ((select private.is_owner())) with check ((select private.is_owner()));
+
+drop policy if exists "owner read orders" on orders;
+create policy "owner read orders" on orders for select to authenticated
+  using ((select private.is_owner()));
+
+drop policy if exists "owner update orders" on orders;
+create policy "owner update orders" on orders for update to authenticated
+  using ((select private.is_owner())) with check ((select private.is_owner()));
+
+drop policy if exists "owner read items" on order_items;
+create policy "owner read items" on order_items for select to authenticated
+  using ((select private.is_owner()));
+
+-- The admin's "New order" form (createManualOrder) saves as the signed-in
+-- owner, not with the service-role key, so it needs these. They live here
+-- as well as in lock-public-inserts.sql so a project set up from this file
+-- alone can still take a pop-up order.
+drop policy if exists "owner insert orders" on orders;
+create policy "owner insert orders" on orders for insert to authenticated
+  with check ((select private.is_owner()));
+
+drop policy if exists "owner insert items" on order_items;
+create policy "owner insert items" on order_items for insert to authenticated
+  with check ((select private.is_owner()));
 
 
 -- ==========================================================
@@ -257,40 +333,58 @@ create policy "owner read items"    on order_items    for select using (auth.rol
 
 -- ============================================================
 -- PIECES BY P  |  Photo storage
--- Run once per Supabase project, after schema.sql.
+-- Run once per Supabase project, after schema.sql and rls.sql
+-- (it uses private.is_owner() from rls.sql). Safe to re-run.
 -- Creates the bucket product photos are uploaded into from the
--- admin, and locks writes to the logged-in owner.
+-- admin, and locks writes to the owner.
 --
 -- The bucket is PUBLIC for reading: storefront photos need to load
--- for anonymous shoppers. Only Polly (authenticated) can upload,
--- replace, or delete.
+-- for anonymous shoppers. A public bucket serves every file at its
+-- /object/public/ URL without consulting any policy, so the storefront
+-- needs no SELECT policy at all. The one below is owner-only; it lets
+-- the admin delete photos (Storage checks SELECT before a delete)
+-- without letting the public list every file in the bucket.
+--
+-- Only photos, 10 MB at most, matching the checks in
+-- app/admin/actions.ts. SVG is refused: it can carry script, and the
+-- site never needs one.
 -- ============================================================
 
-insert into storage.buckets (id, name, public)
-values ('product-photos', 'product-photos', true)
-on conflict (id) do update set public = true;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'product-photos', 'product-photos', true,
+  10485760,
+  array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']
+)
+on conflict (id) do update set
+  public             = true,
+  file_size_limit    = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
 
--- Anyone can view photos (they appear on the public storefront).
+-- Earlier versions let anyone list the bucket. Removed; see above.
 drop policy if exists "public view photos" on storage.objects;
-create policy "public view photos"
-  on storage.objects for select
-  using (bucket_id = 'product-photos');
+
+drop policy if exists "owner view photos" on storage.objects;
+create policy "owner view photos"
+  on storage.objects for select to authenticated
+  using (bucket_id = 'product-photos' and (select private.is_owner()));
 
 -- Only the owner can add, change, or remove them.
 drop policy if exists "owner upload photos" on storage.objects;
 create policy "owner upload photos"
   on storage.objects for insert to authenticated
-  with check (bucket_id = 'product-photos');
+  with check (bucket_id = 'product-photos' and (select private.is_owner()));
 
 drop policy if exists "owner update photos" on storage.objects;
 create policy "owner update photos"
   on storage.objects for update to authenticated
-  using (bucket_id = 'product-photos');
+  using (bucket_id = 'product-photos' and (select private.is_owner()))
+  with check (bucket_id = 'product-photos' and (select private.is_owner()));
 
 drop policy if exists "owner delete photos" on storage.objects;
 create policy "owner delete photos"
   on storage.objects for delete to authenticated
-  using (bucket_id = 'product-photos');
+  using (bucket_id = 'product-photos' and (select private.is_owner()));
 
 
 -- ==========================================================
@@ -344,7 +438,7 @@ where id = 1;
 -- exist only here — and checkout calls them. Skip this file and placing an
 -- order fails.
 --
--- Run once. Safe to re-run (idempotent).
+-- Run once, after rls.sql (it uses private.is_owner()). Safe to re-run.
 --
 -- products.stock:
 --   null = made to order, unlimited. This is the DEFAULT, because most
@@ -392,6 +486,15 @@ declare
   changed   integer;
   untracked boolean;
 begin
+  -- Granted to 'authenticated' for the owner's admin, but a signed-in
+  -- account that isn't hers must not be able to mark the shop sold out.
+  -- Written as "refuse a signed-in non-owner" rather than "allow only the
+  -- server", so checkout (service role) can never be caught by it; anon
+  -- has no EXECUTE at all.
+  if auth.role() = 'authenticated' and not private.is_owner() then
+    raise exception 'NOT_ALLOWED';
+  end if;
+
   for item in select * from jsonb_array_elements(items) loop
     pid  := (item->>'product_id')::uuid;
     want := (item->>'qty')::integer;
@@ -438,7 +541,20 @@ as $$
 declare
   item jsonb;
 begin
+  -- Granted to 'authenticated' for the owner's admin, but a signed-in
+  -- account that isn't hers must not be able to mark the shop sold out.
+  -- Written as "refuse a signed-in non-owner" rather than "allow only the
+  -- server", so checkout (service role) can never be caught by it; anon
+  -- has no EXECUTE at all.
+  if auth.role() = 'authenticated' and not private.is_owner() then
+    raise exception 'NOT_ALLOWED';
+  end if;
+
   for item in select * from jsonb_array_elements(items) loop
+    -- A quantity under 1 would take stock away, or do nothing; skip it.
+    if coalesce((item->>'qty')::integer, 0) < 1 then
+      continue;
+    end if;
     update products
        set stock = stock + (item->>'qty')::integer
      where id = (item->>'product_id')::uuid
@@ -457,7 +573,8 @@ $$;
 --
 -- Checkout still works: it runs server-side and calls these with the
 -- service-role key, which never reaches a browser. The owner's admin calls
--- them as 'authenticated'.
+-- them as 'authenticated', and each function checks private.is_owner()
+-- so no other signed-in account can.
 revoke all on function reserve_stock(jsonb) from public, anon;
 revoke all on function release_stock(jsonb) from public, anon;
 grant execute on function reserve_stock(jsonb) to authenticated, service_role;
@@ -491,7 +608,8 @@ create index if not exists messages_created_idx on messages (created_at desc);
 
 alter table messages enable row level security;
 
--- Nobody but the owner can read messages. There is deliberately no
+-- Nobody but the owner can read messages. private.is_owner() comes from
+-- rls.sql, which must run first. There is deliberately no
 -- public INSERT policy: the contact form saves on the server with the
 -- service-role key (app/actions/send-message.ts), which ignores RLS.
 -- The drop below also removes the old open policy if an earlier version
@@ -501,15 +619,15 @@ drop policy if exists "public send message" on messages;
 
 drop policy if exists "owner read messages" on messages;
 create policy "owner read messages"
-  on messages for select using (auth.role() = 'authenticated');
+  on messages for select to authenticated using ((select private.is_owner()));
 
 drop policy if exists "owner update messages" on messages;
 create policy "owner update messages"
-  on messages for update using (auth.role() = 'authenticated');
+  on messages for update to authenticated using ((select private.is_owner()));
 
 drop policy if exists "owner delete messages" on messages;
 create policy "owner delete messages"
-  on messages for delete using (auth.role() = 'authenticated');
+  on messages for delete to authenticated using ((select private.is_owner()));
 
 
 -- ==========================================================
@@ -520,7 +638,7 @@ create policy "owner delete messages"
 -- PIECES BY P  |  Let the owner delete an order
 -- Run once, on every project. Safe to re-run.
 --
--- rls.sql gives the owner SELECT and UPDATE on orders, but never DELETE.
+-- rls.sql gives the owner SELECT, INSERT and UPDATE on orders, but never DELETE.
 -- Without a policy, RLS doesn't raise an error — it just matches no rows,
 -- so the delete "succeeds" and the order is still there. The admin now
 -- checks the returned row count and says so, but the real fix is here.
@@ -538,10 +656,10 @@ create policy "owner delete messages"
 drop policy if exists "owner delete orders" on orders;
 
 create policy "owner delete orders" on orders
-  for delete using (auth.role() = 'authenticated');
+  for delete to authenticated using ((select private.is_owner()));
 
--- Verify: expect exactly one row, cmd = DELETE, roles = {public},
--- qual = (auth.role() = 'authenticated'::text)
+-- Verify: expect exactly one row, cmd = DELETE, roles = {authenticated},
+-- qual = ( SELECT private.is_owner() AS is_owner)
 select policyname, cmd, roles, qual
 from pg_policies
 where schemaname = 'public'
@@ -910,12 +1028,12 @@ drop policy if exists "public send message"    on messages;
 drop policy if exists "owner insert orders" on orders;
 create policy "owner insert orders" on orders
   for insert to authenticated
-  with check (auth.role() = 'authenticated');
+  with check ((select private.is_owner()));
 
 drop policy if exists "owner insert items" on order_items;
 create policy "owner insert items" on order_items
   for insert to authenticated
-  with check (auth.role() = 'authenticated');
+  with check ((select private.is_owner()));
 
 
 -- ==========================================================

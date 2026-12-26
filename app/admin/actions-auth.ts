@@ -23,8 +23,12 @@ export async function signIn(_prev: LoginState, formData: FormData): Promise<Log
   if (!allowed) {
     return { error: "No owner email is configured yet. Set ADMIN_EMAIL in .env.local." };
   }
+  // Same answer for a wrong address as for a wrong password. A distinct
+  // "that isn't the owner" message would let anyone confirm Polly's
+  // address by trying it, which is the first thing a phisher wants.
+  const mismatch = { error: "That email and password didn't match." };
   if (email.toLowerCase() !== allowed) {
-    return { error: "That email isn't the owner account for this shop." };
+    return mismatch;
   }
 
   const supabase = await getSupabaseAuthClient();
@@ -32,7 +36,7 @@ export async function signIn(_prev: LoginState, formData: FormData): Promise<Log
 
   if (error) {
     // Deliberately vague: don't reveal whether the account exists.
-    return { error: "That email and password didn't match." };
+    return mismatch;
   }
 
   redirect("/admin");

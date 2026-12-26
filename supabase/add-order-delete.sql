@@ -2,7 +2,7 @@
 -- PIECES BY P  |  Let the owner delete an order
 -- Run once, on every project. Safe to re-run.
 --
--- rls.sql gives the owner SELECT and UPDATE on orders, but never DELETE.
+-- rls.sql gives the owner SELECT, INSERT and UPDATE on orders, but never DELETE.
 -- Without a policy, RLS doesn't raise an error — it just matches no rows,
 -- so the delete "succeeds" and the order is still there. The admin now
 -- checks the returned row count and says so, but the real fix is here.
@@ -20,10 +20,10 @@
 drop policy if exists "owner delete orders" on orders;
 
 create policy "owner delete orders" on orders
-  for delete using (auth.role() = 'authenticated');
+  for delete to authenticated using ((select private.is_owner()));
 
--- Verify: expect exactly one row, cmd = DELETE, roles = {public},
--- qual = (auth.role() = 'authenticated'::text)
+-- Verify: expect exactly one row, cmd = DELETE, roles = {authenticated},
+-- qual = ( SELECT private.is_owner() AS is_owner)
 select policyname, cmd, roles, qual
 from pg_policies
 where schemaname = 'public'

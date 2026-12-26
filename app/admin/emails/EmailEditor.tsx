@@ -45,7 +45,7 @@ const EMAIL_FIELDS = [
     label: "Reply to a message",
     when: "Sent automatically to anyone who uses your contact form.",
     intro: null,
-    after: "A copy of the message they sent you.",
+    after: "Nothing else. Their message isn't repeated back, so nobody can use your form to send their own words to someone else.",
   },
 ];
 

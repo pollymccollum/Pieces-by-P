@@ -125,6 +125,19 @@ Rough order of operations. Items marked ⏳ have a waiting period.
          each with the reason it's excluded.
 6. [x] Jack runs `verify-rls.sql`, then `npm run check:supabase` — both should come back clean
 7. [x] Polly creates her admin login (Supabase → Authentication → Users)
+7a. [ ] **Security upgrade on the live project (Dec 2026).** Do these in order;
+        see "Security upgrade for the live project" below for the detail.
+        Nothing here changes until step 3, and the site keeps working at each step.
+        1. Supabase → Authentication → Sign In / Providers: **Allow new users to
+           sign up** OFF, **Allow anonymous sign-ins** OFF. Authentication →
+           Users lists only Polly (delete anyone else after checking who it is).
+        2. Netlify's live deploy is commit `2d9fa2b` or later (orders and
+           messages save server-side).
+        3. Run `set-owner.sql` with her login email, then
+           `upgrade-live-project.sql`, then `verify-rls.sql`: every row PASS.
+        4. Sign in to /admin and check: orders show, a setting saves, a photo
+           uploads and deletes. Place one test order and send one contact
+           message from the storefront.
 8. [ ] Polly creates Brevo account (brevo.com, free tier)
 9. [ ] ⏳ Verify `piecesbyp.com` in Brevo — add the TXT/CNAME records it gives you
         at **Wix**, not Netlify. TXT and CNAME only, so Wix DNS can do it;
@@ -252,12 +265,19 @@ placing an order fails.
 
 5. **Authentication → Users → Add user**. Polly's email, a password she
    chooses, and tick to auto-confirm the email.
-6. Set `ADMIN_EMAIL` to that same address in the Netlify environment
+6. Run `set-owner.sql` with that same address on the line marked EDIT. Until
+   it runs, the database treats nobody as the owner and the admin can't
+   change anything. It refuses if the address isn't an account yet.
+7. Set `ADMIN_EMAIL` to that same address in the Netlify environment
    variables. Any other account is refused even if it can authenticate.
+8. **Authentication → Sign In / Providers**: turn **Allow new users to sign
+   up** OFF and **Allow anonymous sign-ins** OFF. Nobody else should ever
+   have an account here. (The database would refuse them anyway, through
+   `set-owner.sql`, but there's no reason to let them in the door.)
 
 **D. Keys**
 
-7. **Project Settings → API Keys** (or the **Connect** button → App
+9. **Project Settings → API Keys** (or the **Connect** button → App
    Frameworks → Next.js). Copy:
    - **Project URL** — base only, e.g. `https://abcd.supabase.co`.
      **Not** the `/rest/v1/` version; the client appends that itself.
@@ -277,9 +297,10 @@ placing an order fails.
 
 **E. Verify before moving on**
 
-8. Run `verify-rls.sql` — every table should show `rls_enabled = true` with a
-   non-zero policy count.
-9. Run `npm run check:supabase` — checks schema, seed state, storage bucket,
+10. Run `verify-rls.sql` — every row should say PASS. It checks that RLS is
+    on, that nobody but the owner can write anything or read orders and
+    messages, and that `set-owner.sql` ran.
+11. Run `npm run check:supabase` — checks schema, seed state, storage bucket,
    contact columns, stock functions, email config, and the admin gate in one
    go. Fix anything it flags before deploying.
 
@@ -608,7 +629,37 @@ fallback content rather than crashing if the database is unreachable.
 
 **Re-run the checks** any time with `npm run check:supabase`.
 
+### Security upgrade for the live project (Dec 2026)
+
+Until this runs, two gaps are open on Polly's project, and `verify-rls.sql`
+from before Dec 2026 couldn't see either:
+
+- If `lock-public-inserts.sql` was never run there, anyone holding the
+  publishable key can insert an order already marked **paid**, and it shows
+  in her admin as one to ship. (Nobody has confirmed whether it ran.)
+- Every owner rule trusted *any* signed-in account. If sign-ups are on,
+  a stranger can make an account and read every customer's name, address
+  and message, change prices, and delete orders.
+
+The fix is the checklist at step 7a. Order matters:
+
+1. **Sign-ups off first.** Cheapest step, and it closes the second gap at
+   the door on its own.
+2. **Live code first, then SQL.** `upgrade-live-project.sql` removes the
+   public insert rules. Code before `2d9fa2b` still used them for checkout and
+   the contact form, so on old code both would stop working.
+3. **`set-owner.sql` before `upgrade-live-project.sql`.** The upgrade stops
+   at its first statement, and changes nothing, if no owner is stored. That's
+   what keeps it from locking Polly out.
+4. **If anything goes wrong after step 3:** the admin shows no orders and
+   saves fail, but the storefront and checkout keep working (they don't use
+   the owner rules). Re-run `set-owner.sql` with the exact address shown in
+   Authentication → Users; that's the only thing the owner check looks at.
+
 ### RLS verified on the live project (31 Oct 2026)
+
+> Superseded: this check only looked at whether policies existed, so it
+> passed with the open insert policies in place. Re-run the Dec 2026 version.
 
 `supabase/verify-rls.sql` run against Polly's project. All six tables PASS:
 RLS on, policies present, and — the part that matters — `orders`,

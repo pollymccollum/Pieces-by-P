@@ -108,7 +108,9 @@ if (!settings.error && settings.data) {
   }
 }
 
-// 6. storage.sql — the photo bucket must exist and be publicly readable.
+// 6. storage.sql — the photo bucket must exist. (Listing it as anon now returns
+//    nothing by design: public photo URLs need no policy, and the bucket
+//    is no longer listable by the public.)
 const bucket = await supabase.storage.from("product-photos").list("", { limit: 1 });
 if (bucket.error) {
   warn(`photo bucket not reachable — run supabase/storage.sql (${bucket.error.message})`);

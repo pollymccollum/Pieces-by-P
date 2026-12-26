@@ -8,6 +8,7 @@ import {
   isContactFormBusy,
   isRateLimited,
   RATE_LIMIT_MESSAGE,
+  shouldSendContactReply,
 } from "@/lib/rate-limit";
 
 export type SendMessageResult = { ok: true } | { ok: false; error: string };
@@ -66,10 +67,14 @@ export async function sendContactMessage(input: {
   // Saved first, emailed second: the message is safe even if email fails.
   // Both go out together — the owner's alert and the sender's receipt.
   try {
-    const settings = await getSiteSettings();
+    const [settings, replyToSender] = await Promise.all([
+      getSiteSettings(),
+      shouldSendContactReply(email),
+    ]);
     await Promise.allSettled([
       // Her alert is hers to switch off. The sender's receipt below is not —
-      // they wrote in and deserve to know it arrived.
+      // they wrote in and deserve to know it arrived. It goes at most once a
+      // day per address, so the form can't be used to fill someone's inbox.
       settings.emails.notifyOnMessage
         ? notifyOwnerOfMessage({
             name,
@@ -79,16 +84,17 @@ export async function sendContactMessage(input: {
             contactEmail: settings.contact.email,
           })
         : Promise.resolve(),
-      sendContactAutoReply({
-        to: email,
-        name,
-        body,
-        brand: settings.brand,
-        location: settings.contact.location,
-        copy: settings.emails.contactReply,
-        signoff: settings.emails.signoff,
-        contactEmail: settings.contact.email,
-      }),
+      replyToSender
+        ? sendContactAutoReply({
+            to: email,
+            name,
+            brand: settings.brand,
+            location: settings.contact.location,
+            copy: settings.emails.contactReply,
+            signoff: settings.emails.signoff,
+            contactEmail: settings.contact.email,
+          })
+        : Promise.resolve(),
     ]);
   } catch (err) {
     console.error("[contact] saved but email failed:", err);

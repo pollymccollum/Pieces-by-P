@@ -14,6 +14,15 @@ const INK_SOFT = "#6E6A5C";
 const SAGE_DEEP = "#6E7F49";
 const HAIR = "#E7E0CD";
 
+// The first word of a name someone typed, if it looks like a name, else
+// "there". Order and contact emails go to whatever address was typed, so a
+// "name" like "Claim-your-prize-at-evil.example" must never be printed in a
+// greeting sent from her domain.
+export function greetingName(name: string): string {
+  const word = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  return /^[\p{L}][\p{L}'’-]{0,29}\.?$/u.test(word) ? word : "there";
+}
+
 export type OrderEmailData = {
   orderNumber: string;
   customerName: string;
@@ -174,7 +183,7 @@ function itemsText(d: OrderEmailData): string {
 
 // ── 1. Order confirmation (to the customer) ─────────────────
 export function orderConfirmation(d: OrderEmailData): Mail {
-  const firstName = d.customerName.split(" ")[0] || "there";
+  const firstName = greetingName(d.customerName);
 
   // The whole point of this email for a Venmo order: they still have to pay.
   const venmoBlock =
@@ -306,7 +315,7 @@ export function paymentReceived(args: {
   customerEmail: string;
   totalCents: number;
 }): Mail {
-  const firstName = args.customerName.split(" ")[0] || "there";
+  const firstName = greetingName(args.customerName);
   const vars = { name: firstName, order: args.orderNumber, brand: args.brand };
 
   const html = shell(
@@ -348,7 +357,7 @@ export function orderShipped(args: {
   customerEmail: string;
   address: string[];
 }): Mail {
-  const firstName = args.customerName.split(" ")[0] || "there";
+  const firstName = greetingName(args.customerName);
   const vars = { name: firstName, order: args.orderNumber, brand: args.brand };
 
   const html = shell(
@@ -432,12 +441,15 @@ export function ownerNewMessage(args: {
 export function contactReceived(args: {
   brand: string;
   name: string;
-  body: string;
   location: string;
   copy: EmailCopy; // her wording, from the site editor
   signoff: string;
 }): Mail {
-  const firstName = args.name.split(" ")[0] || "there";
+  // This email goes to whatever address a stranger typed, so nothing they
+  // typed is repeated in it beyond a plausible first name. Echoing the
+  // message (or a "name" like "Claim your prize at evil.example") would let
+  // anyone use the form to send their own text, from her domain, to anyone.
+  const firstName = greetingName(args.name);
   const vars = { name: firstName, brand: args.brand };
 
   const html = shell(
@@ -445,8 +457,6 @@ export function contactReceived(args: {
     fillCopy(args.copy.heading, vars),
     `
     ${paragraphs(fillBody(args.copy.message, vars), INK_SOFT)}
-    <div style="font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:${SAGE_DEEP};padding:6px 0 6px;">What you sent</div>
-    <div style="background:${CREAM};border:1px solid ${HAIR};border-radius:10px;padding:14px 16px;font-size:14px;line-height:1.65;color:${INK};white-space:pre-wrap;">${esc(args.body)}</div>
     ${args.signoff.trim() ? `<div style="border-top:1px solid ${HAIR};margin-top:20px;padding-top:16px;">${paragraphs(args.signoff, INK)}</div>` : ""}
   `,
     args.location
@@ -456,9 +466,6 @@ export function contactReceived(args: {
     fillCopy(args.copy.heading, vars),
     ``,
     plain(fillBody(args.copy.message, vars)),
-    ``,
-    `WHAT YOU SENT`,
-    args.body,
     ...(plain(args.signoff) ? [``, plain(args.signoff)] : []),
   ].join(NEWLINE);
 
@@ -484,7 +491,7 @@ export function venmoReminder(args: {
   venmoHandle: string;
   location: string;
 }): Mail {
-  const firstName = args.customerName.split(" ")[0] || "there";
+  const firstName = greetingName(args.customerName);
   const vars = { name: firstName, order: args.orderNumber, brand: args.brand };
 
   const html = shell(
@@ -543,7 +550,7 @@ export function bankPaymentFailed(args: {
   orderNumber: string;
   totalCents: number;
 }): Mail {
-  const firstName = args.customerName.split(" ")[0] || "there";
+  const firstName = greetingName(args.customerName);
   const html = shell(
     args.brand,
     `Your payment didn't go through, ${firstName}`,

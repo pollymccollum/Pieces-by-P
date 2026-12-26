@@ -7,7 +7,7 @@
 -- exist only here — and checkout calls them. Skip this file and placing an
 -- order fails.
 --
--- Run once. Safe to re-run (idempotent).
+-- Run once, after rls.sql (it uses private.is_owner()). Safe to re-run.
 --
 -- products.stock:
 --   null = made to order, unlimited. This is the DEFAULT, because most
@@ -55,6 +55,15 @@ declare
   changed   integer;
   untracked boolean;
 begin
+  -- Granted to 'authenticated' for the owner's admin, but a signed-in
+  -- account that isn't hers must not be able to mark the shop sold out.
+  -- Written as "refuse a signed-in non-owner" rather than "allow only the
+  -- server", so checkout (service role) can never be caught by it; anon
+  -- has no EXECUTE at all.
+  if auth.role() = 'authenticated' and not private.is_owner() then
+    raise exception 'NOT_ALLOWED';
+  end if;
+
   for item in select * from jsonb_array_elements(items) loop
     pid  := (item->>'product_id')::uuid;
     want := (item->>'qty')::integer;
@@ -101,7 +110,20 @@ as $$
 declare
   item jsonb;
 begin
+  -- Granted to 'authenticated' for the owner's admin, but a signed-in
+  -- account that isn't hers must not be able to mark the shop sold out.
+  -- Written as "refuse a signed-in non-owner" rather than "allow only the
+  -- server", so checkout (service role) can never be caught by it; anon
+  -- has no EXECUTE at all.
+  if auth.role() = 'authenticated' and not private.is_owner() then
+    raise exception 'NOT_ALLOWED';
+  end if;
+
   for item in select * from jsonb_array_elements(items) loop
+    -- A quantity under 1 would take stock away, or do nothing; skip it.
+    if coalesce((item->>'qty')::integer, 0) < 1 then
+      continue;
+    end if;
     update products
        set stock = stock + (item->>'qty')::integer
      where id = (item->>'product_id')::uuid
@@ -120,7 +142,8 @@ $$;
 --
 -- Checkout still works: it runs server-side and calls these with the
 -- service-role key, which never reaches a browser. The owner's admin calls
--- them as 'authenticated'.
+-- them as 'authenticated', and each function checks private.is_owner()
+-- so no other signed-in account can.
 revoke all on function reserve_stock(jsonb) from public, anon;
 revoke all on function release_stock(jsonb) from public, anon;
 grant execute on function reserve_stock(jsonb) to authenticated, service_role;

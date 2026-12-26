@@ -184,7 +184,6 @@ export async function notifyOwnerOfMessage(args: {
 export async function sendContactAutoReply(args: {
   to: string;
   name: string;
-  body: string;
   brand: string;
   location: string;
   copy: EmailCopy;
@@ -195,7 +194,6 @@ export async function sendContactAutoReply(args: {
   const mail = contactReceived({
     brand: args.brand,
     name: args.name,
-    body: args.body,
     location: args.location,
     copy: args.copy,
     signoff: args.signoff,

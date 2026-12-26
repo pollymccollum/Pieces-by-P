@@ -60,7 +60,9 @@ In the Supabase dashboard: **SQL Editor → New query**, paste each file, run it
 | [supabase/add-charm-text.sql](supabase/add-charm-text.sql) | `charm_text` for the lettered illustration charm (**required**) |
 | [supabase/add-email-status.sql](supabase/add-email-status.sql) | `confirmation_email` on orders, so a failed send is visible (**required**) |
 | [supabase/add-status-constraints.sql](supabase/add-status-constraints.sql) | CHECK constraints on order/product statuses and amounts (**required**) |
-| [supabase/setup-new-project.sql](supabase/setup-new-project.sql) | **Generated** — all of the above in order, one paste. `npm run build:setup-sql` |
+| [supabase/setup-new-project.sql](supabase/setup-new-project.sql) | **Generated** — every setup file in order, one paste. `npm run build:setup-sql` |
+| [supabase/set-owner.sql](supabase/set-owner.sql) | Says which account is the owner. Run by hand once her account exists (**required**, or nobody can use the admin) |
+| [supabase/upgrade-live-project.sql](supabase/upgrade-live-project.sql) | **Generated** — re-applies every security rule to a project that's already live. Run `set-owner.sql` first |
 
 Skip both seed files on Polly's real project: she enters her own pieces and
 copy through the admin, and fake orders must never reach a live shop.
@@ -176,11 +178,17 @@ scripts/check-supabase.mjs  setup verification
   shipping rules in `site_settings`; the client only ever sends product ids,
   quantities, and notes. Both the public checkout and the admin's manual order
   entry go through it, so the two can't drift apart.
-- **Anonymous checkout writes but never reads.** RLS grants anon `INSERT` on
-  `orders`/`order_items` and no `SELECT`, so `placeVenmoOrder` generates the
-  row id itself instead of using `.insert().select()`, which would come back
-  empty under those policies. Verified: anon can place an order and cannot
-  read any order back.
+- **Visitors can't write to the database at all.** RLS gives anon no
+  `INSERT`, `UPDATE` or `DELETE` on any table. Checkout and the contact form
+  save on the server with the service-role key, after the server has
+  recomputed prices and checked stock (`app/actions/place-order.ts`,
+  `card-checkout.ts`, `send-message.ts`). Never add an anon `INSERT` policy to
+  "fix" checkout: it lets anyone with the public key create an order already
+  marked paid. `verify-rls.sql` reports any such policy as a problem.
+- **"Owner" means Polly's account, not any signed-in account.** Every owner
+  policy calls `private.is_owner()` (defined in `rls.sql`), which compares the
+  signed-in email with the one `set-owner.sql` stored. A stranger who manages
+  to create a Supabase account still can't read orders or change anything.
 - **No hardcoded content.** All copy, prices, and pieces come from the
   database so Polly can edit them without a developer.
 - **Photos fall back to illustrations.** A piece with no uploaded photo renders

@@ -564,6 +564,11 @@ export async function moveProduct(id: string, direction: -1 | 1): Promise<Action
 function unsupportedImage(file: File): string | null {
   const type = (file.type || "").toLowerCase();
   const name = (file.name || "").toLowerCase();
+  // SVG is a document that can carry script, not a photo. The photo
+  // bucket refuses it too (storage.sql); this just explains why.
+  if (type.includes("svg") || name.endsWith(".svg")) {
+    return "SVG files can't be uploaded. Save it as a PNG or JPEG and try again.";
+  }
   if (type.includes("heic") || type.includes("heif") || /\.(heic|heif)$/.test(name)) {
     return "iPhone HEIC photos don't show in most browsers. In Settings → Camera → Formats choose “Most Compatible”, or open the photo and share it as a JPEG.";
   }
@@ -572,6 +577,11 @@ function unsupportedImage(file: File): string | null {
 
 export async function uploadProductPhoto(productId: string, formData: FormData): Promise<ActionResult> {
   await requireOwner();
+  // It becomes the folder in the storage path, so it must be a real id and
+  // nothing like "../hero" that could land the file somewhere else.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
+    return { ok: false, error: "That piece couldn't be found. Reload the page and try again." };
+  }
   const supabase = await getSupabaseAuthClient();
 
   const file = formData.get("photo");
