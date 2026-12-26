@@ -168,6 +168,7 @@ export async function notifyOwnerOfMessage(args: {
   body: string;
   brand: string;
   contactEmail?: string;
+  lastAlertToday?: boolean;
 }): Promise<void> {
   if (!isEmailConfigured()) return;
   await sendMail(

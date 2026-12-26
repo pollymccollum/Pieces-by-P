@@ -401,11 +401,23 @@ export function ownerNewMessage(args: {
   email: string;
   body: string;
   adminUrl: string;
+  // The day's last alert: an unusual number of messages came in today, so
+  // any more will only show in the admin. Without this note, a flood would
+  // stop her alerts without her knowing.
+  lastAlertToday?: boolean;
 }): Mail {
+  const limitNote =
+    "You've had an unusual number of messages today, so this is the last email alert for now. " +
+    "Any more messages are still saved; you'll find them in your admin.";
   const html = shell(
     args.brand,
     `Message from ${args.name}`,
     `
+    ${
+      args.lastAlertToday
+        ? `<p style="margin:0 0 14px;padding:10px 14px;border:1px solid ${HAIR};border-radius:10px;font-size:13px;color:${INK};">${esc(limitNote)}</p>`
+        : ""
+    }
     <p style="margin:0 0 14px;font-size:13px;color:${INK_SOFT};">
       <a href="mailto:${esc(args.email)}" style="color:${SAGE_DEEP};">${esc(args.email)}</a>
     </p>
@@ -417,6 +429,7 @@ export function ownerNewMessage(args: {
   );
 
   const text = [
+    ...(args.lastAlertToday ? [limitNote, ""] : []),
     `Message from ${args.name}`,
     args.email,
     "",

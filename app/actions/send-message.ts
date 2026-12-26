@@ -5,7 +5,7 @@ import { getSiteSettings } from "@/lib/data";
 import { notifyOwnerOfMessage, sendContactAutoReply } from "@/lib/email";
 import {
   BUSY_MESSAGE,
-  contactEmailBudgetSpent,
+  contactEmailBudget,
   isContactFormBusy,
   isRateLimited,
   RATE_LIMIT_MESSAGE,
@@ -56,13 +56,12 @@ export async function sendContactMessage(input: {
     console.error("[contact] SUPABASE_SERVICE_ROLE_KEY missing — cannot save message");
     return { ok: false, error: "Something went wrong sending that. Please try again." };
   }
-  // Decided before saving, so the count doesn't include this message: a
-  // double-submit still gets one reply, and the day's budget is checked
-  // against what was already sent.
-  const [replyToSender, emailBudgetSpent] = await Promise.all([
+  // Decided before saving, so the counts don't include this message.
+  const [firstToday, budget] = await Promise.all([
     shouldSendContactReply(email),
-    contactEmailBudgetSpent(),
+    contactEmailBudget(),
   ]);
+  const replyToSender = firstToday && budget.reply;
 
   const { error } = await getSupabaseServiceClient()
     .from("messages")
@@ -74,10 +73,10 @@ export async function sendContactMessage(input: {
   }
 
   // Saved first, emailed second: the message is safe even if email fails.
-  // Both go out together — the owner's alert and the sender's receipt.
-  // Past the day's email budget the message is saved and nothing is sent;
-  // Polly still sees it in the admin.
-  if (emailBudgetSpent) {
+  // Each email has its own daily budget (see lib/rate-limit.ts): the
+  // sender's reply runs out first, Polly's alert last, and her final alert
+  // of the day tells her the rest are waiting in the admin.
+  if (!budget.ownerAlert && !replyToSender) {
     console.warn("[contact] daily email budget spent — message saved, no emails sent");
     return { ok: true };
   }
@@ -87,13 +86,14 @@ export async function sendContactMessage(input: {
       // Her alert is hers to switch off. The sender's receipt below is not —
       // they wrote in and deserve to know it arrived. It goes at most once a
       // day per address, so the form can't be used to fill someone's inbox.
-      settings.emails.notifyOnMessage
+      settings.emails.notifyOnMessage && budget.ownerAlert
         ? notifyOwnerOfMessage({
             name,
             email,
             body,
             brand: settings.brand,
             contactEmail: settings.contact.email,
+            lastAlertToday: budget.lastOwnerAlert,
           })
         : Promise.resolve(),
       replyToSender
