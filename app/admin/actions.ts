@@ -561,6 +561,8 @@ export async function moveProduct(id: string, direction: -1 | 1): Promise<Action
 // upload would succeed and the photo would then be broken for most of her
 // customers — a failure she'd only find out about from someone telling her.
 // Better to refuse it here with something she can act on.
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
+
 function unsupportedImage(file: File): string | null {
   const type = (file.type || "").toLowerCase();
   const name = (file.name || "").toLowerCase();
@@ -571,6 +573,11 @@ function unsupportedImage(file: File): string | null {
   }
   if (type.includes("heic") || type.includes("heif") || /\.(heic|heif)$/.test(name)) {
     return "iPhone HEIC photos don't show in most browsers. In Settings → Camera → Formats choose “Most Compatible”, or open the photo and share it as a JPEG.";
+  }
+  // The same list the photo bucket accepts (supabase/storage.sql), so
+  // anything else gets this message rather than a raw storage error.
+  if (!ALLOWED_IMAGE_TYPES.includes(type)) {
+    return "That kind of image can't be uploaded. Use a JPEG, PNG, WebP, GIF or AVIF.";
   }
   return null;
 }

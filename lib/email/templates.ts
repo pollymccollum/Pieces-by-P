@@ -19,8 +19,8 @@ const HAIR = "#E7E0CD";
 // "name" like "Claim-your-prize-at-evil.example" must never be printed in a
 // greeting sent from her domain.
 export function greetingName(name: string): string {
-  const word = (name ?? "").trim().split(/\s+/)[0] ?? "";
-  return /^[\p{L}][\p{L}'’-]{0,29}\.?$/u.test(word) ? word : "there";
+  const word = (name ?? "").normalize("NFC").trim().split(/\s+/)[0] ?? "";
+  return /^\p{L}[\p{L}\p{M}'’-]{0,29}\.?$/u.test(word) ? word : "there";
 }
 
 export type OrderEmailData = {

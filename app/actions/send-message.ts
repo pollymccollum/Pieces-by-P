@@ -5,6 +5,7 @@ import { getSiteSettings } from "@/lib/data";
 import { notifyOwnerOfMessage, sendContactAutoReply } from "@/lib/email";
 import {
   BUSY_MESSAGE,
+  contactEmailBudgetSpent,
   isContactFormBusy,
   isRateLimited,
   RATE_LIMIT_MESSAGE,
@@ -55,6 +56,14 @@ export async function sendContactMessage(input: {
     console.error("[contact] SUPABASE_SERVICE_ROLE_KEY missing — cannot save message");
     return { ok: false, error: "Something went wrong sending that. Please try again." };
   }
+  // Decided before saving, so the count doesn't include this message: a
+  // double-submit still gets one reply, and the day's budget is checked
+  // against what was already sent.
+  const [replyToSender, emailBudgetSpent] = await Promise.all([
+    shouldSendContactReply(email),
+    contactEmailBudgetSpent(),
+  ]);
+
   const { error } = await getSupabaseServiceClient()
     .from("messages")
     .insert({ name, email, body });
@@ -66,11 +75,14 @@ export async function sendContactMessage(input: {
 
   // Saved first, emailed second: the message is safe even if email fails.
   // Both go out together — the owner's alert and the sender's receipt.
+  // Past the day's email budget the message is saved and nothing is sent;
+  // Polly still sees it in the admin.
+  if (emailBudgetSpent) {
+    console.warn("[contact] daily email budget spent — message saved, no emails sent");
+    return { ok: true };
+  }
   try {
-    const [settings, replyToSender] = await Promise.all([
-      getSiteSettings(),
-      shouldSendContactReply(email),
-    ]);
+    const settings = await getSiteSettings();
     await Promise.allSettled([
       // Her alert is hers to switch off. The sender's receipt below is not —
       // they wrote in and deserve to know it arrived. It goes at most once a

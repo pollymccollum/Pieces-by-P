@@ -27,7 +27,13 @@ export async function signIn(_prev: LoginState, formData: FormData): Promise<Log
   // "that isn't the owner" message would let anyone confirm Polly's
   // address by trying it, which is the first thing a phisher wants.
   const mismatch = { error: "That email and password didn't match." };
+
   if (email.toLowerCase() !== allowed) {
+    // Wait about as long as Supabase takes to refuse a wrong password, so the
+    // timing doesn't give her address away either. A delay rather than a real
+    // sign-in attempt: Supabase rate-limits sign-ins from the site's server,
+    // and a flood of made-up addresses must not use that up and lock her out.
+    await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 350));
     return mismatch;
   }
 

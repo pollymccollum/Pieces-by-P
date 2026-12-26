@@ -108,14 +108,23 @@ if (!settings.error && settings.data) {
   }
 }
 
-// 6. storage.sql — the photo bucket must exist. (Listing it as anon now returns
-//    nothing by design: public photo URLs need no policy, and the bucket
-//    is no longer listable by the public.)
-const bucket = await supabase.storage.from("product-photos").list("", { limit: 1 });
-if (bucket.error) {
-  warn(`photo bucket not reachable — run supabase/storage.sql (${bucket.error.message})`);
-} else {
-  ok("photo bucket 'product-photos' exists and is readable");
+// 6. storage.sql — the photo bucket must exist and serve public URLs.
+//    Listing it as anon returns nothing by design (only the owner can list),
+//    so ask for a made-up file at its public URL instead: Storage answers
+//    "Object not found" when the bucket exists and "Bucket not found" when
+//    it doesn't.
+try {
+  const res = await fetch(`${url.replace(/\/$/, "")}/storage/v1/object/public/product-photos/__check_supabase_probe__`);
+  const text = await res.text();
+  if (/bucket not found/i.test(text)) {
+    fail("photo bucket 'product-photos' missing — run supabase/storage.sql");
+  } else if (res.status === 404 || res.status === 400) {
+    ok("photo bucket 'product-photos' exists and serves public URLs");
+  } else {
+    warn(`photo bucket answered ${res.status} — check it in Storage (${text.slice(0, 120)})`);
+  }
+} catch (err) {
+  warn(`photo bucket not reachable (${err.message})`);
 }
 
 // 7. add-contact-fields.sql — customer_instagram must exist.

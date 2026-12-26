@@ -32,12 +32,30 @@ const HOUR_MINUTES = 60;
 const DAY_MINUTES = 24 * 60;
 const MAX_MESSAGES_PER_HOUR = 30;
 // Thirty an hour, sustained, is 720 messages and up to 1,440 emails a day,
-// several times Brevo's 300. A day's cap keeps the contact form from ever
-// spending the allowance that order confirmations depend on.
-const MAX_MESSAGES_PER_DAY = 60;
+// several times Brevo's 300. Past this many messages in a day the form still
+// accepts and saves messages (so a bot can't shut it for a whole day), but
+// sends no more emails about them; Polly sees them in the admin.
+const MAX_MESSAGE_EMAILS_PER_DAY = 60;
 const MAX_ORDER_EMAILS_PER_HOUR = 60;
 
 type Table = "orders" | "messages";
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+// One inbox, one key. Mail providers ignore case and anything after "+", and
+// Gmail ignores dots, so victim+1@gmail.com and v.ictim@gmail.com reach the
+// same person and must count as the same address.
+export function inboxKey(email: string): string {
+  const address = (email ?? "").trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+  if (at < 1) return address;
+  let local = address.slice(0, at).split("+")[0];
+  const domain = address.slice(at + 1);
+  if (domain === "gmail.com" || domain === "googlemail.com") local = local.replace(/\./g, "");
+  return `${local}@${domain === "googlemail.com" ? "gmail.com" : domain}`;
+}
 
 async function countSince(table: Table, minutes: number, email?: string): Promise<number | null> {
   if (!isServiceRoleConfigured()) return null;
@@ -50,7 +68,9 @@ async function countSince(table: Table, minutes: number, email?: string): Promis
       .select("id", { count: "exact", head: true })
       .gte("created_at", since);
 
-    if (email) q = q.ilike(table === "orders" ? "customer_email" : "email", email);
+    // ilike for case, with its wildcards escaped: an address containing
+    // "_" or "%" must match only itself, not other people's rows.
+    if (email) q = q.ilike(table === "orders" ? "customer_email" : "email", escapeLike(email));
 
     const { count, error } = await q;
     if (error) return null; // fail open
@@ -69,30 +89,46 @@ export async function isRateLimited(table: Table, email: string): Promise<boolea
   return count >= MAX_PER_EMAIL;
 }
 
-// Site-wide ceilings for the contact form: thirty messages an hour (one every
-// two minutes, sustained — far past anything a handmade shop sees) and sixty
-// a day, which keeps it well inside Brevo's 300-a-day free tier.
+// Site-wide ceiling for the contact form. Thirty messages an hour is roughly
+// one every two minutes, sustained — far past anything a handmade shop sees.
+// Only an hour, so the worst a flood can do is close the form for an hour.
 export async function isContactFormBusy(): Promise<boolean> {
-  const [hour, day] = await Promise.all([
-    countSince("messages", HOUR_MINUTES),
-    countSince("messages", DAY_MINUTES),
-  ]);
-  if (hour !== null && hour >= MAX_MESSAGES_PER_HOUR) return true;
-  if (day !== null && day >= MAX_MESSAGES_PER_DAY) return true;
-  return false;
+  const count = await countSince("messages", HOUR_MINUTES);
+  if (count === null) return false;
+  return count >= MAX_MESSAGES_PER_HOUR;
 }
 
-// Whether this address should get the automatic "got your message" reply.
-// Once a day per address at most: a real sender learns it arrived, and
-// nobody can point the form at someone else's inbox and fill it.
-// Call after the message is saved, so the count includes it. Fails closed
-// (no reply) if the check errors; the message itself is already safe.
-export async function shouldSendContactReply(email: string): Promise<boolean> {
-  const address = (email ?? "").trim().toLowerCase();
-  if (!address) return false;
-  const count = await countSince("messages", DAY_MINUTES, address);
+// Whether the day's contact-form email budget is used up. Once it is,
+// messages are still saved, but neither Polly's alert nor the sender's reply
+// goes out, so the form can never spend the Brevo allowance that order
+// confirmations depend on. Fails open, like the other limits: a database
+// blip shouldn't silence a real message.
+export async function contactEmailBudgetSpent(): Promise<boolean> {
+  const count = await countSince("messages", DAY_MINUTES);
   if (count === null) return false;
-  return count <= 1;
+  return count >= MAX_MESSAGE_EMAILS_PER_DAY;
+}
+
+// Whether this address should get the automatic "got your message" reply:
+// only if this inbox hasn't written in the last day. A real sender learns it
+// arrived, and nobody can point the form at someone else's inbox and fill it.
+// Call BEFORE saving the message, so a double-submit still gets one reply.
+// Fails closed (no reply) if the check errors; the message is still saved.
+export async function shouldSendContactReply(email: string): Promise<boolean> {
+  const key = inboxKey(email);
+  if (!key || !isServiceRoleConfigured()) return false;
+  try {
+    const since = new Date(Date.now() - DAY_MINUTES * 60 * 1000).toISOString();
+    const { data, error } = await getSupabaseServiceClient()
+      .from("messages")
+      .select("email")
+      .gte("created_at", since)
+      .limit(2000);
+    if (error || !data) return false;
+    return !data.some((row) => inboxKey(String(row.email ?? "")) === key);
+  } catch {
+    return false;
+  }
 }
 
 // Whether a customer-facing order confirmation should still be sent.
