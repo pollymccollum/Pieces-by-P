@@ -4,7 +4,7 @@
 -- messages with the service-role key is live. Safe to re-run.
 --
 -- What it fixes:
--- rls.sql and add-messages.sql let anyone holding the public
+-- Earlier versions of rls.sql and add-messages.sql let anyone holding the public
 -- (publishable) key INSERT straight into orders, order_items and
 -- messages, with no check on what they wrote. Nothing stopped an
 -- order arriving already marked payment_status = 'paid', where it

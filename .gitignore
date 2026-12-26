@@ -33,9 +33,11 @@ yarn-error.log*
 # env files - every variant can hold real secrets (.env.production,
 # .env.development, .env.test, local copies, backups). Only the
 # placeholder template .env.example is tracked.
+# The second pattern also catches copies without a leading dot, such as
+# prod.env, netlify.env or prod.env.backup.
 .env*
+*.env*
 !.env.example
-*.env.backup
 
 # vercel
 .vercel

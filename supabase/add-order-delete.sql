@@ -11,8 +11,10 @@
 -- table owner rather than the caller, so the lines go with the order
 -- without needing a policy of their own.
 --
--- Deliberately owner-only. 'anon' can still INSERT an order (that's
--- checkout) and can never read, change, or remove one.
+-- Deliberately owner-only. 'anon' cannot insert, read, change, or remove
+-- an order. Checkout inserts with the service-role key on the server, so
+-- never add an anon INSERT policy on orders to "fix" checkout: that lets
+-- anyone with the public key create an order already marked paid.
 -- ============================================================
 
 drop policy if exists "owner delete orders" on orders;

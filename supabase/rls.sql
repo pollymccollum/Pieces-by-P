@@ -24,8 +24,13 @@ alter table order_items    enable row level security;
 create policy "public read settings"   on site_settings  for select using (true);
 create policy "public read products"   on products       for select using (active = true);
 create policy "public read images"     on product_images for select using (true);
-create policy "public place order"     on orders         for insert with check (true);
-create policy "public add order items" on order_items    for insert with check (true);
+-- No public INSERT on orders or order_items. Checkout saves them on the
+-- server with the service-role key, which ignores RLS. Earlier versions of
+-- this file created open insert policies here; the drops below remove them
+-- if they exist, so re-running this file can never reopen the write path
+-- that lock-public-inserts.sql closed.
+drop policy if exists "public place order"     on orders;
+drop policy if exists "public add order items" on order_items;
 
 -- ---- owner (logged in via Supabase Auth at /admin) ----
 create policy "owner all settings"  on site_settings  for all    using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
