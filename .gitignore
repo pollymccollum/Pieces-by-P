@@ -30,13 +30,11 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (.env.example is intentionally tracked)
-.env
-.env.local
-.env.*.local
-# any local variant, backup, or copy - these hold real secrets
-.env.local.*
-.env.*.backup
+# env files - every variant can hold real secrets (.env.production,
+# .env.development, .env.test, local copies, backups). Only the
+# placeholder template .env.example is tracked.
+.env*
+!.env.example
 *.env.backup
 
 # vercel

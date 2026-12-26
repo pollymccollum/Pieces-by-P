@@ -486,11 +486,13 @@ create index if not exists messages_created_idx on messages (created_at desc);
 
 alter table messages enable row level security;
 
--- Anyone can send a message. Nobody but the owner can read them —
--- same shape as orders: public INSERT, owner SELECT/UPDATE.
+-- Nobody but the owner can read messages. There is deliberately no
+-- public INSERT policy: the contact form saves on the server with the
+-- service-role key (app/actions/send-message.ts), which ignores RLS.
+-- The drop below also removes the old open policy if an earlier version
+-- of this file created it, so re-running this file can never reopen the
+-- write path that lock-public-inserts.sql closed.
 drop policy if exists "public send message" on messages;
-create policy "public send message"
-  on messages for insert with check (true);
 
 drop policy if exists "owner read messages" on messages;
 create policy "owner read messages"
